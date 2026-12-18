@@ -16,9 +16,38 @@ namespace AirLyrics
         }
         static readonly Brush BaseInk=Ink("#FFFAFBFF"), SubInk=Ink("#F1F2F3FA"), Back=Ink("#AE14141B"),
             Unlit=Ink("#FFB1BDCF"), Stroke=Ink("#B5101018"), Shadow=Ink("#7510141D"), Hit=Ink("#01000000");
-        static readonly Typeface Face = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI, Microsoft YaHei"),
+        const string DefaultFonts = "Segoe UI, Microsoft YaHei UI, Microsoft YaHei";
+        static readonly Typeface Face = new Typeface(new FontFamily(DefaultFonts),
             FontStyles.Normal,FontWeights.Bold,FontStretches.Normal);
         static readonly CultureInfo Culture=CultureInfo.GetCultureInfo("zh-CN");
+        static readonly Lazy<HashSet<string>> Installed = new Lazy<HashSet<string>>(
+            ()=>new HashSet<string>(Fonts.SystemFontFamilies.Select(f=>f.Source),StringComparer.OrdinalIgnoreCase));
+
+        static Typeface SelectFace(string name)
+        {
+            if(string.IsNullOrWhiteSpace(name)) return Face;
+            try {
+                // Keep external URIs out of the font resolver. Preserve CJK and Latin fallback.
+                if(Installed.Value.Contains(name))
+                    return new Typeface(new FontFamily(name+", "+DefaultFonts),
+                        FontStyles.Normal,FontWeights.Bold,FontStretches.Normal);
+            }
+            catch(ArgumentException) {}
+            catch(System.IO.IOException) {}
+            return Face;
+        }
+
+        const double Pad=8, ShadowDrop=2, MaxInkEm=1.30;
+        static double SmallSize(double size)=>Math.Max(15,size*.64);
+        static double Outline(double size)=>Math.Max(2.2,Math.Min(4,size*.095));
+        static double Gap(double value)=>double.IsNaN(value)?8:Math.Min(48,Math.Max(0,value));
+        static double RowLimit(double size)=>Math.Ceiling(size*MaxInkEm+Outline(size)+ShadowDrop);
+        internal static double RequiredHeight(Preferences prefs)
+        {
+            double height=RowLimit(prefs.Size)+2*Pad+4;
+            if(prefs.Second) height+=RowLimit(SmallSize(prefs.Size))+Gap(prefs.LineGap);
+            return Math.Ceiling(height);
+        }
 
         // Cache each outline and word boundary for the lifetime of its line.
         sealed class RunShape
@@ -26,16 +55,37 @@ namespace AirLyrics
             public Geometry Shape;
             public Pen Edge;
             public double Width, Height;
+            readonly double inkTop;
             readonly double from, to;
             public bool Sweep { get; private set; }
             public List<Tuple<Word,double,double>> Stops = new List<Tuple<Word,double,double>>();
-            public RunShape(string raw,double font,double room,Line line,double ppd,double spacing)
+            public RunShape(string raw,double font,double room,Line line,double ppd,double spacing,Typeface face)
             {
-                var layout = new SpacedText(raw,Face,Culture,font,room,ppd,spacing);
-                Width=layout.Width; Height=layout.Height;
-                Shape=layout.Shape;
-                Edge=new Pen(Stroke, Math.Max(2.2,Math.Min(4,font*.095))) { LineJoin=PenLineJoin.Round };
+                SpacedText layout;
+                try { layout=new SpacedText(raw,face,Culture,font,room,ppd,spacing); }
+                catch(Exception) when (face!=Face) {
+                    layout=new SpacedText(raw,Face,Culture,font,room,ppd,spacing);
+                }
+                Edge=new Pen(Stroke,Outline(font)) { LineJoin=PenLineJoin.Round };
                 Edge.Freeze();
+                // Use actual ink, not line-box ascent, to place the next line. Decorative
+                // faces can have extreme swashes or marks beyond their advertised advances.
+                Shape=layout.Shape;
+                var ink=Shape.Bounds;
+                if(ink.IsEmpty) ink=new Rect(0,0,layout.Width,layout.Height);
+                double left=Math.Max(0,-ink.Left-6), right=Math.Max(0,ink.Right-layout.Width-6);
+                double span=layout.Width+left+right;
+                double scale=Math.Min(1,Math.Min(font*MaxInkEm/Math.Max(1,ink.Height),
+                    Math.Max(1,room)/Math.Max(1,span)));
+                if(scale<1 || left>0) {
+                    var group=new GeometryGroup { Transform=new MatrixTransform(scale,0,0,scale,left*scale,0) };
+                    group.Children.Add(Shape);
+                    group.Freeze();
+                    Shape=group;
+                }
+                Width=span*scale;
+                inkTop=ink.Top*scale-Edge.Thickness*.5;
+                Height=ink.Height*scale+Edge.Thickness+ShadowDrop;
                 if(line == null)return;
                 Sweep=true;
                 from=line.Start;
@@ -45,7 +95,7 @@ namespace AirLyrics
                 foreach(var w in line.Words) {
                     var bounds=layout.Highlight(w.Index,w.Length);
                     if(bounds.IsEmpty) continue;
-                    Stops.Add(Tuple.Create(w,bounds.Left,bounds.Right));
+                    Stops.Add(Tuple.Create(w,(bounds.Left+left)*scale,(bounds.Right+left)*scale));
                 }
             }
 
@@ -69,47 +119,53 @@ namespace AirLyrics
 
             public void Paint(DrawingContext dc,double x,double y,Brush fill,double portion,Brush accent)
             {
-                dc.PushTransform(new TranslateTransform(Math.Round(x-Width*.5),Math.Round(y-Height*.5)));
-                dc.PushTransform(new TranslateTransform(0,2));
+                dc.PushTransform(new TranslateTransform(Math.Round(x-Width*.5),y-inkTop));
+                dc.PushTransform(new TranslateTransform(0,ShadowDrop));
                 dc.DrawGeometry(Shadow,Edge,Shape);
                 dc.Pop();
                 dc.DrawGeometry(null,Edge,Shape);
                 dc.DrawGeometry(fill,null,Shape);
                 if(portion>0) {
-                    dc.PushClip(new RectangleGeometry(new Rect(-4,-6,portion+4,Height+12)));
+                    if(portion<Width) dc.PushClip(new RectangleGeometry(new Rect(-10,inkTop-1,portion+10,Height+2)));
                     dc.DrawGeometry(accent,null,Shape);
-                    dc.Pop();
+                    if(portion<Width) dc.Pop();
                 }
                 dc.Pop();
             }
         }
 
         RunShape upper,lower;
-        string title="",sub="";
+        string title="",sub="",family="";
+        Typeface typeface=Face;
         Line active;
-        double progress, speed, area, spacing;
+        double progress, speed, area, spacing, lineGap;
         internal double TextWidth => upper?.Width ?? 0;
         internal double HighlightEdge => progress;
+        internal double VisibleGap => lower==null ? 0 : lineGap;
         int font,theme;
         bool panel, second, highlighted, sampling;
-        public void Set(string text,string below,Line current,double seconds,Preferences prefs,double room,int? previewTheme=null)
+        public void Set(string text,string below,Line current,double seconds,Preferences prefs,double room,int? previewTheme=null,string previewFont=null)
         {
             if(!prefs.Second) below="";
             int selected=previewTheme??prefs.Theme;
             double gap=double.IsNaN(prefs.Spacing)?2:Math.Max(0,Math.Min(8,prefs.Spacing));
-            bool resize=upper==null || area!=room || font!=prefs.Size || spacing!=gap;
+            string requested=(previewFont??prefs.FontName??"").Trim();
+            bool fontChanged=family!=requested;
+            double separation=Gap(prefs.LineGap);
+            bool resize=upper==null || area!=room || font!=prefs.Size || spacing!=gap || fontChanged;
             bool mainChanged=resize || title!=text || active!=current;
             bool subChanged=resize || sub!=below;
-            bool change=mainChanged || subChanged || sampling!=previewTheme.HasValue ||
+            bool change=mainChanged || subChanged || sampling!=previewTheme.HasValue || lineGap!=separation ||
                 theme!=selected || panel!=prefs.Panel || second!=prefs.Second || highlighted!=prefs.Highlight;
             if(change) {
-                title=text; sub=below; active=current; spacing=gap;
+                title=text; sub=below; active=current; spacing=gap; lineGap=separation;
+                if(fontChanged) {family=requested;typeface=SelectFace(family);}
                 font=prefs.Size; theme=selected; sampling=previewTheme.HasValue; area=room; second=prefs.Second;
                 panel=prefs.Panel; highlighted=prefs.Highlight;
                 var ppd=VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if(mainChanged) upper=new RunShape(title,font,area-42,current,ppd,spacing);
-                double small=Math.Max(15,font*.64);
-                if(subChanged) lower=below==""?null:new RunShape(below,small,area-50,null,ppd,spacing*small/font);
+                if(mainChanged) upper=new RunShape(title,font,area-42,current,ppd,spacing,typeface);
+                double small=SmallSize(font);
+                if(subChanged) lower=below==""?null:new RunShape(below,small,area-50,null,ppd,spacing*small/font,typeface);
             }
             bool karaoke=!sampling && highlighted && upper.Sweep;
             double next=karaoke?upper.Progress(seconds):-3;
@@ -123,14 +179,15 @@ namespace AirLyrics
             if(upper==null)return;
             double x=ActualWidth*.5, y=ActualHeight*.5;
             double span = Math.Max(upper.Width,lower?.Width??0);
-            double dy = second && lower!=null ? font*.98 : 0;
-            double total=upper.Height*.5+dy+(lower?.Height ?? upper.Height)*.5;
-            double top = y-total*.5+upper.Height*.5;
-            dc.DrawRoundedRectangle(panel?Back:Hit,null,new Rect(x-span*.5-19,y-total*.5-8,span+38,total+16),16,16);
+            double dy=upper.Height+VisibleGap;
+            double total=dy+(lower?.Height??0);
+            double top=y-total*.5;
+            dc.DrawRoundedRectangle(panel?Back:Hit,null,new Rect(x-span*.5-19,top-Pad,span+38,total+2*Pad),16,16);
             var color=Palette.Accent(theme);
             bool sync=!sampling && highlighted && upper.Sweep;
             dc.PushOpacity(.7+.3*speed);
-            upper.Paint(dc,x,top+4*Math.Pow(1-speed,2),sync?(theme==3?Unlit:BaseInk):(active==null && !sampling?BaseInk:color),progress,color);
+            top+=4*Math.Pow(1-speed,2);
+            upper.Paint(dc,x,top,sync?(theme==3?Unlit:BaseInk):(active==null && !sampling?BaseInk:color),progress,color);
             dc.Pop();
             lower?.Paint(dc,x,top+dy,SubInk,-3,color);
         }

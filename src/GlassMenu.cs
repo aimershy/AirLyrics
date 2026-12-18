@@ -37,8 +37,6 @@ namespace AirLyrics
                 if(IsVisible)Close();
                 task();
             }
-            string TimeLabel()=>host.adjustment==0?T("标准"):string.Format(T(host.adjustment>0?
-                "提前 {0} 秒":"延后 {0} 秒"),Math.Abs(host.adjustment).ToString("0.00"));
             void Compose()
             {
                 Title=T("歌词设置");
@@ -48,6 +46,7 @@ namespace AirLyrics
                 var typography=Group();
                 PaletteRow(typography);
                 Rule(typography,10);
+                FontRow(typography);
                 Adjuster(typography,"字号","size",18,60,1,p.Size,34,n=>{
                     p.Size=(int)n;
                     host.SizeOverlay(true);
@@ -55,11 +54,19 @@ namespace AirLyrics
                 });
                 Adjuster(typography,"字间距","spacing",0,8,.5,p.Spacing,2,n=>p.Spacing=n);
 
+                var gap=Adjuster(typography,"行间距","line-gap",0,48,1,p.LineGap,8,n=>{
+                    p.LineGap=n;
+                    host.SizeOverlay(true);
+                    p.Left=host.Left;p.Top=host.Top;
+                });
+                void EnableGap(bool visible){gap.IsEnabled=visible;gap.Opacity=visible?1:.52;}
+                EnableGap(p.Second);
+
                 var display=Group();
                 var translated=Toggle("translate",Translate,T("优先显示中文翻译"),()=>p.Translation,v=>p.Translation=v);
                 translated.IsEnabled=p.Second;
                 display.Children.Add(Toggle("second",Rows,T("显示第二行"),()=>p.Second,v=>{
-                    p.Second=v;translated.IsEnabled=v;host.SizeOverlay(true);
+                    p.Second=v;EnableGap(v);translated.IsEnabled=v;host.SizeOverlay(true);
                     p.Left=host.Left;p.Top=host.Top;
                 }));
                 Rule(display);display.Children.Add(translated);Rule(display);
@@ -70,14 +77,23 @@ namespace AirLyrics
                 Rule(display);display.Children.Add(Toggle("panel",Contrast,T("半透明底色"),()=>p.Panel,v=>p.Panel=v));
 
                 var extra=Group();
-                delay=Text(TimeLabel(),12,fg,true);
-                void OffsetBy(double delta) {
-                    host.Offset(delta);delay.Text=TimeLabel();
+                delay=Text(host.TimeLabel(p.GlobalAdvance),12,fg,true);
+                trim=Text(host.TimeLabel(host.adjustment),12,fg,true);
+                void OffsetBy(double delta,bool single=false) {
+                    host.Offset(delta,single);
+                    RefreshStatus(status.Text);
                 }
-                var timing=Line(Time,T("时间校准"),Stepper("time",delay,103,()=>OffsetBy(-.25),()=>OffsetBy(.25),
-                    ()=>OffsetBy(double.NaN),T("歌词延后 0.25 秒"),T("歌词提前 0.25 秒")));
-                timing.IsEnabled=host.track!=null;if(!timing.IsEnabled)timing.Opacity=.5;
-                extra.Children.Add(timing);Rule(extra);
+                extra.Children.Add(Line(Time,T("全局校准"),Stepper("time",delay,103,
+                    ()=>OffsetBy(-.25),()=>OffsetBy(.25),()=>OffsetBy(double.NaN),
+                    T("所有歌曲延后 0.25 秒"),T("所有歌曲提前 0.25 秒"))));
+                Rule(extra);
+                const string Note="M9 17 V5 L20 3 V15 M9 8 L20 6 M9 17 A3.5 3 0 1 1 2 17 A3.5 3 0 1 1 9 17 M20 15 A3.5 3 0 1 1 13 15 A3.5 3 0 1 1 20 15";
+                songTiming=Line(Note,T("本曲微调"),Stepper("trim",trim,103,
+                    ()=>OffsetBy(-.05,true),()=>OffsetBy(.05,true),()=>OffsetBy(double.NaN,true),
+                    T("仅本曲延后 0.05 秒"),T("仅本曲提前 0.05 秒")));
+                lastAll=double.NaN;
+                RefreshStatus(status.Text);
+                extra.Children.Add(songTiming);Rule(extra);
                 var flag=Row();
                 flag.Children.Add(Text(AirLyrics.Language.Names[Math.Max(0,Array.IndexOf(AirLyrics.Language.Codes,p.Locale))],12,dim));
                 var arrow=Symbol("M7 9 L12 4 L17 9 M7 15 L12 20 L17 15",dim,14);arrow.Margin=new Thickness(5,0,0,0);

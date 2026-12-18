@@ -26,7 +26,9 @@ namespace AirLyrics
                 VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Focusable=false};
             readonly TextBlock status=new TextBlock();
             readonly DispatcherTimer delayedSave=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
-            TextBlock colorName,delay;
+            TextBlock colorName,delay,trim;
+            DockPanel songTiming;
+            double lastAll,lastLocal;
             StackPanel content;
             bool dirty,done;
             const double LineHeight=34;
@@ -51,6 +53,7 @@ namespace AirLyrics
                 scroll.Content=body;
                 Surface.Children.Add(scroll);Surface.Children.Add(sheet);
                 sheet.Background=Ink("#180E1120");
+                sheet.IsVisibleChanged+=(s,e)=>{if(!sheet.IsVisible)host.PreviewFont(null);};
                 sheet.MouseLeftButtonDown+=(s,e)=>{if(e.OriginalSource==sheet){sheet.Visibility=Visibility.Collapsed;e.Handled=true;}};
                 delayedSave.Tick+=(s,e)=>Flush();
                 Deactivated+=(s,e)=>{if(IsVisible && !done)Close();};
@@ -60,7 +63,7 @@ namespace AirLyrics
                     else Close();
                     e.Handled=true;
                 };
-                Closed+=(s,e)=>{done=true;Flush();host.PreviewColor(null);};
+                Closed+=(s,e)=>{done=true;Flush();host.PreviewColor(null);host.PreviewFont(null);};
                 Compose();
             }
             void Flush() { delayedSave.Stop();if(dirty){dirty=false;host.Save();} }
@@ -73,8 +76,14 @@ namespace AirLyrics
             {
                 if(status.Text!=label) {status.Text=label;status.ToolTip=label;}
                 if(delay!=null) {
-                    var text=TimeLabel();
-                    if(delay.Text!=text)delay.Text=text;
+                    if(lastAll==p.GlobalAdvance && lastLocal==host.adjustment && songTiming.IsEnabled==(host.track!=null))return;
+                    lastAll=p.GlobalAdvance;lastLocal=host.adjustment;
+                    string all=host.TimeLabel(p.GlobalAdvance),local=host.TimeLabel(host.adjustment);
+                    if(delay.Text!=all)delay.Text=all;
+                    if(trim.Text!=local)trim.Text=local;
+                    songTiming.IsEnabled=host.track!=null;
+                    songTiming.Opacity=songTiming.IsEnabled?1:.5;
+                    songTiming.ToolTip=T("本曲总校准")+"  ·  "+host.TimeLabel(host.TotalAdvance);
                 }
             }
             TextBlock Text(string text,double size=13,Brush brush=null,bool medium=false)
@@ -173,7 +182,7 @@ namespace AirLyrics
                 box.VerticalAlignment=VerticalAlignment.Center;
                 return box;
             }
-            void Adjuster(StackPanel group,string label,string id,double low,double high,double step,
+            DockPanel Adjuster(StackPanel group,string label,string id,double low,double high,double step,
                           double current,double normal,Action<double> change)
             {
                 var row=new DockPanel{Height=35,Margin=new Thickness(10,0,7,0)};
@@ -192,6 +201,7 @@ namespace AirLyrics
                 };
                 row.Children.Add(slider);
                 group.Children.Add(row);
+                return row;
             }
         }
     }

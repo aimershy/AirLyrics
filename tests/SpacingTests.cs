@@ -19,6 +19,121 @@ namespace AirLyrics
                 $"{reason}, expected {expected:0.##} ± {tolerance:0.##}, got {actual:0.##}");
         }
 
+        // Force the same WPF measure, arrange and draw path as the overlay, without a window.
+        static byte[] Render(Caption caption, int width, int height)
+        {
+            caption.Measure(new Size(width, height));
+            caption.Arrange(new Rect(0, 0, width, height));
+            caption.UpdateLayout();
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(caption);
+            var pixels = new byte[width * height * 4];
+            bitmap.CopyPixels(pixels, width * 4, 0);
+            return pixels;
+        }
+
+        static void CheckFonts()
+        {
+            const int width = 800;
+            var prefs = new Preferences { Size = 40, Spacing = 3, Theme = 1, Second = false, Highlight = true };
+            Check(prefs.FontName == "", "default font selection");
+            var caption = new Caption();
+            var song = Lyrics.ParseLrc("[00:01]<00:01>iiiiii<00:02><00:03>WWW春日<00:04>");
+            var line = song.Lines[0];
+            var mono = Fonts.SystemFontFamilies.FirstOrDefault(f =>
+                f.Source == "Consolas" || f.Source == "Courier New" || f.Source == "Lucida Console");
+            Check(mono != null, "Windows monospace test font missing");
+
+            (double width, double marker, byte[] pixels) Sample(string name)
+            {
+                prefs.FontName = name;
+                caption.Set(line.Text, "", line, 2.5, prefs, width);
+                var image = Render(caption, width, (int)Caption.RequiredHeight(prefs));
+                return (caption.TextWidth, caption.HighlightEdge, image);
+            }
+
+            var original = Sample("");
+            var selected = Sample(mono.Source);
+            Check(selected.marker > original.marker + 12, "font did not move the six-i word boundary");
+            Check(Math.Abs(selected.width - original.width) > 3, "font did not reflow mixed text");
+            Check(!selected.pixels.SequenceEqual(original.pixels), "font selection did not change the rendered image");
+            int blueEnd = -1, whiteStart = width;
+            for (int i = 0; i < selected.pixels.Length; i += 4)
+            {
+                int b = selected.pixels[i], r = selected.pixels[i + 2], x = i / 4 % width;
+                if (b > 140 && b - r > 50) blueEnd = Math.Max(blueEnd, x);
+                if (r > 160 && Math.Abs(b - r) < 16) whiteStart = Math.Min(whiteStart, x);
+            }
+            double cut = Math.Round((width - selected.width) * .5) + selected.marker;
+            Check(blueEnd > cut - 20 && blueEnd <= cut + 1 && whiteStart >= cut - 1 && whiteStart < cut + 24,
+                "rendered word colors disagree with the selected font's highlight boundary");
+            caption.Set("iiiiii", "", null, 0, prefs, width);
+            Near(selected.marker, caption.TextWidth, 1.5, "word edge follows selected typeface");
+            var missing = Sample("AirLyrics-Missing-Font-A71F0B44");
+            Near(missing.width, original.width, .01, "missing family falls back to default width");
+            Near(missing.marker, original.marker, .01, "missing family restores word boundaries");
+            Check(missing.pixels.SequenceEqual(original.pixels), "missing family did not restore original glyphs");
+            Check(Sample("").pixels.SequenceEqual(original.pixels), "default family reset");
+        }
+
+        static void CheckLineGap(Line timed)
+        {
+            const int width = 820;
+            var caption = new Caption();
+            var prefs = new Preferences { Theme = 1, Second = true, Highlight = true, Panel = false };
+            Near(prefs.LineGap, 8, .001, "default line gap");
+            // At the end of a fully timed line the first row is cyan and the second off-white.
+            // Find the actual painted rows independently of VisibleGap and font line metrics.
+            (int bottom, int top) Bands(string below)
+            {
+                caption.Set(timed.Text, below, timed, timed.End + .01, prefs, width);
+                int height = (int)Caption.RequiredHeight(prefs);
+                var pixels = Render(caption, width, height);
+                int bottom = -1, top = int.MaxValue;
+                for (int i = 0; i < pixels.Length; i += 4)
+                {
+                    int b = pixels[i], r = pixels[i + 2], y = i / 4 / width;
+                    if (pixels[i + 3] > 140)
+                        Check(y >= 3 && y < height - 3, "outline clipped by requested height");
+                    if (b > 140 && b - r > 50) bottom = Math.Max(bottom, y);
+                    if (r > 160 && Math.Abs(b - r) < 16) top = Math.Min(top, y);
+                }
+                Check(bottom >= 0, "missing highlighted first row");
+                return (bottom, top);
+            }
+
+            foreach (int size in new[] { 18, 34, 60 })
+            foreach (double spacing in new[] { 0, 2.5, 8 })
+            {
+                prefs.Second = true;
+                prefs.Size = size;
+                prefs.Spacing = spacing;
+                prefs.FontName = size == 34 ? "Arial" : "";
+                prefs.LineGap = 0;
+                double baselineHeight = Caption.RequiredHeight(prefs);
+                int baselineGap = -1;
+                foreach (int gap in new[] { 0, 8, 48 })
+                {
+                    prefs.LineGap = gap;
+                    var bands = Bands("Lily 中文 Ág");
+                    Near(caption.VisibleGap, gap, .001, "visible two-line gap");
+                    Near(Caption.RequiredHeight(prefs), baselineHeight + gap, .001, "height reserves the requested gap");
+                    Check(bands.top < int.MaxValue && bands.top > bands.bottom + 1, "overlapping or missing second row");
+                    int measured = bands.top - bands.bottom - 1;
+                    if (gap == 0) baselineGap = measured;
+                    Check(baselineGap <= 10, "unwanted whitespace at zero gap");
+                    Near(measured - baselineGap, gap, 1, $"painted gap, size {size}, spacing {spacing}");
+                }
+                Check(Bands("").top == int.MaxValue && caption.VisibleGap == 0, "empty subtitle reserves a row");
+                prefs.Second = false;
+                double single = Caption.RequiredHeight(prefs);
+                Check(single < baselineHeight, "single line did not shrink the window");
+                Check(Bands("hidden").top == int.MaxValue && caption.VisibleGap == 0, "disabled subtitle still painted");
+                prefs.LineGap = 0;
+                Near(Caption.RequiredHeight(prefs), single, .001, "line gap changes single-row height");
+            }
+        }
+
         public static void Run()
         {
             // Reuse the same caption, preferences and line. Only the spacing changes at first.
@@ -82,14 +197,7 @@ namespace AirLyrics
             foreach (double gap in new[] { 0, 8 })
             {
                 Edge(longLine, 2, gap, width);
-                // Synchronous off-screen layout. No window, timer, player or saved settings.
-                caption.Measure(new Size(width, height));
-                caption.Arrange(new Rect(0, 0, width, height));
-                caption.UpdateLayout();
-                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-                bitmap.Render(caption);
-                var pixels = new byte[width * height * 4];
-                bitmap.CopyPixels(pixels, width * 4, 0);
+                var pixels = Render(caption, width, height);
                 int visible = 0;
                 for (int i = 3; i < pixels.Length; i += 4)
                 {
@@ -101,6 +209,9 @@ namespace AirLyrics
                 Check(visible > 10, "long mixed caption rendered no glyphs");
             }
             Console.WriteLine("PASS caption spacing, word rests, estimated sweep and mixed text layout");
+            CheckFonts();
+            CheckLineGap(timed);
+            Console.WriteLine("PASS installed and missing font, painted word mask, double-row gaps and single-row layout");
         }
     }
 }

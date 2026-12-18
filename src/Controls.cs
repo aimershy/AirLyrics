@@ -63,8 +63,8 @@ namespace AirLyrics
             controls.Children.Add(Button("A−","缩小字号",()=>ResizeText(-2),false));
             controls.Children.Add(Button("A+","放大字号",()=>ResizeText(2),false));
             controls.Children.Add(new Border { Width=1,Height=14,Background=Hover,Margin=new Thickness(5,0,5,0)});
-            controls.Children.Add(Button("\uE72B","歌词延后 0.25 秒",()=>Offset(-.25)));
-            controls.Children.Add(Button("\uE72A","歌词提前 0.25 秒",()=>Offset(.25)));
+            controls.Children.Add(Button("\uE72B","所有歌曲延后 0.25 秒",()=>Offset(-.25)));
+            controls.Children.Add(Button("\uE72A","所有歌曲提前 0.25 秒",()=>Offset(.25)));
             controls.Children.Add(Button("\uE72E","锁定并穿透，单击托盘图标解锁",()=>SetLocked(true)));
             controls.Children.Add(Button("\uE712","歌词设置",OpenMenu));
             controls.Children.Add(Button("\uE921","隐藏到系统托盘",Hide));

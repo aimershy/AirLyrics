@@ -47,8 +47,33 @@ namespace AirLyrics
                         Click("theme"+i);
                         if(p.Theme!=i || host.previewTheme!=null)throw new Exception("theme");
                     }
+                    Click("font");
+                    if(k==0)RenderMenu("fonts");
+                    var search=All(Surface).OfType<TextBox>().Single(b=>(string)b.Tag=="font-search");
+                    search.Text="zzzzaaabbbXXX2026";
+                    Layout();
+                    if(!All(Surface).OfType<TextBlock>().Any(b=>b.Text==T("未找到匹配的字体")))throw new Exception("font miss");
+                    search.Text="Consolas";
+                    Click("font-0");
+                    if(p.FontName!="Consolas" || sheet.Visibility!=Visibility.Collapsed)throw new Exception("font search");
+                    host.PreviewFont("Arial");
+                    if(p.FontName!="Consolas")throw new Exception("hover persisted");
+                    host.PreviewFont(null);
                     Click("second");if(p.Second)throw new Exception("toggle");
+                    if(All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="line-gap").IsEnabled)throw new Exception("single gap");
                     Click("second"); if(!p.Second)throw new Exception("toggle");
+                    double bottom=host.Top+host.Height;
+                    Click("line-gap-up");if(p.LineGap!=9)throw new Exception("line gap up");
+                    Click("line-gap-down");if(p.LineGap!=8)throw new Exception("line gap down");
+                    var gap=All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="line-gap");
+                    gap.Value=48;
+                    if(p.LineGap!=48 || Math.Abs(host.Top+host.Height-bottom)>.01)throw new Exception("gap anchored");
+                    Click("time-up");Click("trim-down");
+                    if(host.TotalAdvance!=.2 || p.GlobalAdvance!=.25)throw new Exception("summed calibration");
+                    host.LoadAdjustment(Track.From("Different","Artist",""));
+                    if(host.TotalAdvance!=.25)throw new Exception("global after skip");
+                    host.LoadAdjustment(host.track);
+                    if(host.TotalAdvance!=.2)throw new Exception("specific trim restored");
                     Click("spacing-up"); if(p.Spacing!=2.5)throw new Exception("step");
                     Click("spacing-down");if(p.Spacing!=2)throw new Exception("spacing down");
                     var range=All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="spacing");
@@ -56,8 +81,16 @@ namespace AirLyrics
                     var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
                     var restored=serializer.Deserialize<Preferences>(serializer.Serialize(p));
                     if(restored.Theme!=9 || restored.Locale!=code || restored.Spacing!=7.5)throw new Exception("saved preferences");
+                    if(restored.FontName!="Consolas" || restored.LineGap!=48 || restored.GlobalAdvance!=.25 ||
+                        restored.Adjustments[host.key]!=-.05)throw new Exception("calibration and type settings");
+                    Click("time-reset");
+                    if(host.TotalAdvance!=-.05)throw new Exception("retain song adjustment");
+                    Click("trim-reset");
+                    if(host.TotalAdvance!=0 || p.Adjustments.ContainsKey(host.key))throw new Exception("trim reset");
+                    Click("line-gap-reset");if(p.LineGap!=8)throw new Exception("line gap reset");
+                    Click("font");Click("font-default");if(p.FontName!="")throw new Exception("font reset");
                     Click("spacing-reset");if(p.Spacing!=2)throw new Exception("reset");
-                    Console.WriteLine("PASS "+code+" menu, 10 colors, slider, reset, switches and saved preferences");
+                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, calibration across tracks, reset and saved preferences");
                     k++;
                 }
                 Flush();
@@ -87,6 +120,7 @@ namespace AirLyrics
         {
             track=Track.From("山海之间","轻词","晚风来信");
             result=new MatchResult(Lyrics.ParseLrc("[00:01.00]<00:01.00>晴<00:01.50>天<00:02.00>"),"Apple Music");
+            LoadAdjustment(track);
             prefs.Theme=4;prefs.OnlineEnabled=true;prefs.Size=32;
         }
         internal void TestMenus()
@@ -100,6 +134,7 @@ namespace AirLyrics
             var darkMenu=new GlassMenu(this,true);
             darkMenu.RenderMenu("menu-dark");darkMenu.Close();
             prefs.Locale="zh-CN";prefs.Theme=0;prefs.OnlineEnabled=false;prefs.Size=34;
+            noticeUntil=timingUntil=DateTime.MinValue;SizeOverlay(true);
         }
         // Optional native smoke test uses an isolated overlay and synthetic lyrics.
         internal static void CheckBackdrop()

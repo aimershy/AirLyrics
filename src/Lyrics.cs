@@ -280,6 +280,10 @@ namespace AirLyrics
                     if (j > 0 && w.Start < l.Words[j - 1].Start) { l.Words.Clear(); break; }
                     if (w.End <= w.Start)
                         w.End = Math.Max(w.Start + .001, j + 1 < l.Words.Count ? l.Words[j + 1].Start : l.End);
+                    // A sustained note may still be sounding as the next word begins.
+                    // The left-to-right highlight must be free to follow that new onset.
+                    if (j + 1 < l.Words.Count && w.End > l.Words[j + 1].Start)
+                        w.End = Math.Max(w.Start + .001, l.Words[j + 1].Start);
                 }
             }
             if (Duration <= 0) Duration = Lines.Max(l => l.End);

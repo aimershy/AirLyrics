@@ -215,6 +215,8 @@ namespace AirLyrics {
             TestSweep();
             var w=new Overlay(true);
             w.ConfigureTest(false);
+            ClockTests.Run();
+            UpgradeTests.Run();
             SpacingTests.Run();
             w.TestMenus();
             w.RenderPalette();

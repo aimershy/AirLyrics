@@ -19,6 +19,9 @@ namespace AirLyrics
         public string Locale = "zh-CN";
         public int Size = 34, Theme = 0;
         public double Spacing = 2;
+        public string FontName = "";
+        public double LineGap = 8;
+        public double GlobalAdvance = 0;
         public bool LockOnStart = false, Second = true, OnlineEnabled = true, Panel = false, Highlight = true, Translation = true;
         public double? Left, Top;
         public Dictionary<string, double> Adjustments = new Dictionary<string, double>();
@@ -36,6 +39,9 @@ namespace AirLyrics
                 if(p.Adjustments == null || p.LocalFiles == null) return new Preferences();
                 p.Size = Math.Min(60, Math.Max(18, p.Size));
                 p.Spacing = double.IsNaN(p.Spacing) ? 2 : Math.Max(0, Math.Min(8, Math.Round(p.Spacing*2)/2));
+                if(string.IsNullOrWhiteSpace(p.FontName) || p.FontName.Length>255) p.FontName="";
+                p.LineGap = double.IsNaN(p.LineGap) ? 8 : Math.Max(0,Math.Min(48,Math.Round(p.LineGap)));
+                p.GlobalAdvance = double.IsNaN(p.GlobalAdvance) ? 0 : Math.Max(-20,Math.Min(20,Math.Round(p.GlobalAdvance,2)));
                 if (p.Theme < 0 || p.Theme >= Palette.Count) p.Theme = 0;
                 if (Array.IndexOf(Language.Codes,p.Locale)<0) p.Locale="zh-CN";
                 return p;
@@ -79,6 +85,10 @@ namespace AirLyrics
         }
         readonly Dictionary<string,Entry> index = new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,MatchResult> known = new Dictionary<string,MatchResult>();
+        // A different master may share all three credits. Use the player's duration, not
+        // Lyrics.Duration, which for LRC usually ends at the last sung syllable.
+        internal static string CacheKey(Track t) => t.Key + "\n" +
+            Math.Round(t.Duration * 1000).ToString(System.Globalization.CultureInfo.InvariantCulture);
         static readonly string Cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             @"Packages\AppleInc.AppleMusicWin_nzyj5cx40ttqa\AC\INetCache");
         readonly object gate = new object();
@@ -198,45 +208,147 @@ namespace AirLyrics
             return null;
         }
 
-        // Check adjacent characters in both transcripts as line splits and punctuation can differ.
-        static HashSet<string> Pairs(Lyrics song)
+        // A cue points into the normalized, continuous text. This lets one long line
+        // match a shorter line followed by more lines, or a word in a joined line.
+        sealed class Transcript
         {
-            string s=Online.Key(string.Concat(song.Lines.Select(l=>l.Text))).Replace(" ","");
-            var grams=new HashSet<string>();
-            for(int i=1;i<s.Length && i<20000;i++)grams.Add(s.Substring(i-1,2));
-            return grams;
+            public readonly string Text;
+            public readonly List<(int At, double Time, string Key)> Cues = new List<(int,double,string)>();
+            public readonly Dictionary<string,string> Translations = new Dictionary<string,string>();
+            public int Rows, TimedCharacters;
+
+            public Transcript(Lyrics song, bool includeWords)
+            {
+                var text = new StringBuilder();
+                foreach(var line in song.Lines) {
+                    string key = Online.Key(line.Text);
+                    if(key.Length==0) continue;
+                    int start = text.Length;
+                    text.Append(key);
+                    Rows++;
+                    if(line.Words.Count>0)TimedCharacters+=key.Length;
+                    if(line.Translation.Length>0 && !Translations.ContainsKey(key))
+                        Translations[key]=line.Translation;
+                    Cues.Add((start,line.Words.FirstOrDefault()?.Start ?? line.Start,key));
+                    if(!includeWords) continue;
+                    int at=0, previous=0;
+                    foreach(var word in line.Words) {
+                        if(word.Index<=previous || word.Index>=line.Text.Length) continue;
+                        at += Online.Key(line.Text.Substring(previous,word.Index-previous)).Length;
+                        previous = word.Index;
+                        if(at>0 && at<key.Length) Cues.Add((start+at,word.Start,null));
+                    }
+                }
+                Text = text.ToString();
+                Cues.Sort((a,b)=>a.Time.CompareTo(b.Time));
+            }
+
+            public HashSet<string> Pairs()
+            {
+                var grams=new HashSet<string>();
+                for(int i=1;i<Text.Length;i++)grams.Add(Text.Substring(i-1,2));
+                return grams;
+            }
+
+            public List<double> Differences(Transcript other)
+            {
+                var differences=new List<double>();
+                int left=0;
+                foreach(var line in Cues) {
+                    // Check only nearby occurrences, so a repeated chorus cannot be
+                    // attached to a different verse. Discard ambiguous local repeats.
+                    while(left<other.Cues.Count && other.Cues[left].Time<line.Time-3) left++;
+                    double? offset=null;
+                    for(int i=left;i<other.Cues.Count;i++) {
+                        var cue=other.Cues[i];
+                        if(cue.Time>line.Time+3) break;
+                        int n=Math.Min(8,Math.Min(Text.Length-line.At,other.Text.Length-cue.At));
+                        if(line.Key!=cue.Key && (n<3 ||
+                            string.CompareOrdinal(Text,line.At,other.Text,cue.At,n)!=0)) continue;
+                        double delta=line.Time-cue.Time;
+                        if(offset.HasValue && Math.Abs(offset.Value-delta)>.05) { offset=null; break; }
+                        offset=delta;
+                    }
+                    if(offset.HasValue) differences.Add(offset.Value);
+                }
+                differences.Sort();
+                return differences;
+            }
         }
-        internal static MatchResult MergeWords(MatchResult original,Lyrics timed)
+
+        internal static MatchResult StableUpgrade(MatchResult current, MatchResult next) =>
+            StableUpgrade(current,next,double.PositiveInfinity);
+
+        internal static MatchResult StableUpgrade(MatchResult current, MatchResult next, double position)
         {
-            if(original?.Song==null || timed==null || !timed.Lines.Any(l=>l.Words.Count>0))return original;
-            var a=Pairs(original.Song);
-            var b=Pairs(timed);
+            if(next?.Song==null || current==next || current?.Source=="本地文件")return current;
+            if(current?.Song==null)return next;
+            if(!next.WordSync && (current.WordSync || current.Source==Apple || next.Source!=Apple))return current;
+            if(current.WordSync && (current.Source==Apple || next.Source!=Apple))return current;
+            if(current.Song.Lines.Sum(l=>l.Text.Length)>20000 || next.Song.Lines.Sum(l=>l.Text.Length)>20000)
+                return current;
+            var before=new Transcript(current.Song,false);
+            var after=new Transcript(next.Song,true);
+            if(current.WordSync && after.TimedCharacters < before.TimedCharacters*.85)return current;
+            var a=before.Pairs();
+            var b=after.Pairs();
             int shorter=Math.Min(a.Count,b.Count);
+            int longer=Math.Max(a.Count,b.Count);
             a.IntersectWith(b);
-            if(shorter<3 || a.Count<shorter*.62)return original;
-            if(timed.Lines.Count(l=>l.Words.Count>0)<original.TimedLines)return original;
-            var translations=original.Song.Lines.Where(l=>l.Translation.Length>0)
-                .GroupBy(l=>Online.Key(l.Text)).ToDictionary(g=>g.Key,g=>g.First().Translation);
-            if(translations.Count>0)foreach(var l in timed.Lines)
-                if(l.Translation=="" && translations.TryGetValue(Online.Key(l.Text),out var translated))l.Translation=translated;
-            return new MatchResult(timed,"网易云音乐");
+            if(shorter<3 || a.Count<shorter*.62 || a.Count<longer*.45)return current;
+
+            var deltas=before.Differences(after);
+            int count=deltas.Count;
+            int rows=Math.Min(before.Rows,after.Rows);
+            if(count<Math.Min(3,rows) || count<rows*.25)return current;
+            double median=(deltas[(count-1)/2]+deltas[count/2])/2;
+            // Require agreement across the song. A constant shift can correct a
+            // different intro; tempo changes and alternate performances cannot.
+            int consistent=deltas.Count(x=>Math.Abs(x-median)<=.35);
+            if(consistent<count*.70 || consistent<Math.Min(3,rows))return current;
+            if(count==1 && before.Text!=after.Text)return current;
+            double shift=Math.Abs(median)<.10 ? 0 : median;
+            // Before either source has displayed its first lyric, prefer Apple's own
+            // timing over an estimated external line clock. Keep all verification above.
+            if(next.Source==Apple && next.WordSync && !current.WordSync && current.Source!=Apple &&
+                position>=0 && position<before.Cues[0].Time && position<after.Cues[0].Time)
+                shift=0;
+            double Move(double time)=>Math.Max(0,time+shift);
+            var aligned=new Lyrics { Id=next.Song.Id,Duration=Move(next.Song.Duration) };
+            foreach(var line in next.Song.Lines) {
+                var copy=new Line { Start=Move(line.Start), End=Move(line.End),
+                    Text=line.Text, Translation=line.Translation };
+                if(copy.Translation=="" && before.Translations.Count>0 &&
+                    before.Translations.TryGetValue(Online.Key(copy.Text),out var translation))
+                    copy.Translation=translation;
+                foreach(var w in line.Words) copy.Words.Add(new Word {
+                    Index=w.Index,Length=w.Length,Start=Move(w.Start),End=Move(w.End)
+                });
+                aligned.Lines.Add(copy);
+            }
+            return new MatchResult(aligned,next.Source);
         }
+
+        internal static MatchResult MergeWords(MatchResult original,Lyrics timed) =>
+            original?.Song==null || timed==null ? original :
+                StableUpgrade(original,new MatchResult(timed,"网易云音乐"));
 
         public async Task<MatchResult> AddWords(Track track,MatchResult current,bool refresh,CancellationToken token)
         {
             if(current?.Song==null || current.WordSync || current.Source=="本地文件" || current.Source=="网易云音乐")
                 return current;
-            lock(gate) {
-                if(!refresh && known.TryGetValue(track.Key,out var cached) && cached.WordSync)
-                    return cached;
-            }
+            string key=CacheKey(track);
+            MatchResult cached=null;
+            if(!refresh && track.Duration>0) lock(gate) known.TryGetValue(key,out cached);
+            if(cached?.WordSync==true)return StableUpgrade(current,cached);
             try {
                 var extra=await CloudLyrics.FindWordsAsync(track.Title,track.Artist,track.Album,track.Duration,token);
                 token.ThrowIfCancellationRequested();
-                var better=MergeWords(current,Lyrics.ParseLrc(extra));
-                if(better!=current) lock(gate) {
+                var raw=new MatchResult(Lyrics.ParseLrc(extra),"网易云音乐");
+                var better=StableUpgrade(current,raw);
+                if(better!=current && track.Duration>0) lock(gate) {
                     if(known.Count>=60)known.Clear();
-                    known[track.Key]=better;
+                    known[key]=raw; // A correction belongs to this comparison, never to the cache.
                 }
                 return better;
             }
@@ -255,7 +367,8 @@ namespace AirLyrics
             var choices=Current(t,token);
             var best=Local(choices,t);
             if(best!=null) return new MatchResult(best.Song,Apple);
-            if (!refresh) lock(gate) if(known.TryGetValue(t.Key, out var saved) && (network || saved.Source==Apple)) return saved;
+            string key=CacheKey(t);
+            if (!refresh && t.Duration>0) lock(gate) if(known.TryGetValue(key, out var saved) && (network || saved.Source==Apple)) return saved;
             token.ThrowIfCancellationRequested();
             if(!network) return new MatchResult(null, "请在 Apple Music 打开歌词，或右键导入 LRC");
             var errors = 0;
@@ -279,9 +392,9 @@ namespace AirLyrics
             }
             if(result == null) return new MatchResult(null,errors==2 ? "联网失败，右键重试或导入 LRC" : "暂无同步歌词，可打开苹果音乐歌词或右键导入 LRC");
             token.ThrowIfCancellationRequested();
-            lock(gate) {
+            if(t.Duration>0) lock(gate) {
                 if(known.Count>=60) known.Clear();
-                known[t.Key]=result;
+                known[key]=result;
             }
             return result;
         }

@@ -37,7 +37,7 @@ namespace AirLyrics
         bool locked,dragging,reading,closing,checking,loading;
         int misses;
         DateTime nextCheck=DateTime.MaxValue, idleSince=DateTime.UtcNow;
-        DateTime noticeUntil=DateTime.MinValue;
+        DateTime noticeUntil=DateTime.MinValue, timingUntil=DateTime.MinValue;
         string notice="",key="";
         CancellationTokenSource lookup;
         Track track;
@@ -101,7 +101,7 @@ namespace AirLyrics
             var area=SystemParameters.WorkArea;
             double before=Top+Height;
             Width=Math.Min(1060,Math.Max(320,area.Width-20));
-            Height=46+Math.Ceiling(prefs.Size*(prefs.Second?2.50:1.50))+24;
+            Height=46+Caption.RequiredHeight(prefs);
             bool usePrior=preserve&& !double.IsNaN(before);
             double l=usePrior ? Left : prefs.Left??(area.Left+(area.Width-Width)/2);
             double t=usePrior ? before-Height : prefs.Top??(area.Bottom-Height-44);
@@ -122,15 +122,27 @@ namespace AirLyrics
             prefs.Size=Math.Min(60,Math.Max(18,prefs.Size+amount));
             SizeOverlay(true);SavePosition();Flash(T("字号")+"  "+prefs.Size);
         }
-        void Offset(double delta) {
-            if(track==null)return;
-            adjustment=double.IsNaN(delta)?0:Math.Max(-20,Math.Min(20,Math.Round(adjustment+delta,2)));
-            if(adjustment==0) prefs.Adjustments.Remove(key);
-            else prefs.Adjustments[key]=adjustment;
-            Save();Flash(OffsetLabel());
+        double TotalAdvance=>Math.Round(prefs.GlobalAdvance+adjustment,2);
+        void LoadAdjustment(Track t) {
+            key=Preferences.Hash(t.Key);
+            prefs.Adjustments.TryGetValue(key,out adjustment);
         }
-        string OffsetLabel()=>adjustment==0 ? T("时间校准  ·  标准") :
-            string.Format(T(adjustment>0?"歌词提前 {0} 秒":"歌词延后 {0} 秒"), Math.Abs(adjustment).ToString("0.00"));
+        void Offset(double delta,bool perTrack=false) {
+            if(perTrack && track==null)return;
+            double value=perTrack ? adjustment : prefs.GlobalAdvance;
+            value=double.IsNaN(delta)?0:Math.Max(-20,Math.Min(20,Math.Round(value+delta,2)));
+            if(perTrack) {
+                adjustment=value;
+                if(value==0)prefs.Adjustments.Remove(key);
+                else prefs.Adjustments[key]=value;
+            } else prefs.GlobalAdvance=value;
+            Save();
+            // Keep the current line and translation visible while fine-tuning.
+            timingUntil=DateTime.UtcNow.AddSeconds(1.8);
+            Draw();
+        }
+        string TimeLabel(double advance)=>advance==0 ? T("标准") :
+            string.Format(T(advance>0?"提前 {0} 秒":"延后 {0} 秒"),Math.Abs(advance).ToString("0.00"));
         void Flash(string text){notice=text;noticeUntil=DateTime.UtcNow.AddSeconds(1.8);Draw();}
         void ShowTools(bool visible)
         {
@@ -178,8 +190,8 @@ namespace AirLyrics
                 clock.Sync(t);
                 track=t;
                 if(changed) {
-                    key=Preferences.Hash(t.Key);
-                    prefs.Adjustments.TryGetValue(key,out adjustment);
+                    timingUntil=DateTime.MinValue;
+                    LoadAdjustment(t);
                     Fetch(false);return;
                 }
                 if(!loading && !checking && DateTime.UtcNow>=nextCheck) Recheck();
@@ -213,7 +225,7 @@ namespace AirLyrics
             finally {
                 if(!token.IsCancellationRequested && !closing) {
                     loading=false;
-                    if(result?.Source!="本地文件" && (result?.Source!="Apple Music" || !result.WordSync))nextCheck=DateTime.UtcNow.AddSeconds(4);
+                    if(result?.Source!="本地文件" && result?.WordSync!=true)nextCheck=DateTime.UtcNow.AddSeconds(4);
                     Draw();
                 }
             }
@@ -225,14 +237,13 @@ namespace AirLyrics
             nextCheck=DateTime.UtcNow.AddSeconds(7);
             checking=true;
             try {
-                var upgrade=await Task.Run(()=>sources.Recheck(t,token),token);
-                if(!token.IsCancellationRequested && upgrade!=null && !closing) {
-                    // A delayed Apple line-only response must never erase word timings.
-                    if(upgrade.WordSync || (result?.WordSync!=true && result?.Source!="Apple Music")) {
-                        result=upgrade;
-                        if(upgrade.WordSync)nextCheck=DateTime.MaxValue;
-                        Draw();
-                    }
+                var current=result;
+                double position=clock.Seconds+TotalAdvance;
+                var aligned=await Task.Run(()=>Sources.StableUpgrade(current,sources.Recheck(t,token),position),token);
+                if(!token.IsCancellationRequested && !closing && current==result && aligned!=result) {
+                    result=aligned;
+                    if(result.WordSync)nextCheck=DateTime.MaxValue;
+                    Draw();
                 }
             } catch {} finally {checking=false;}
         }
@@ -255,15 +266,17 @@ namespace AirLyrics
             int interval=track==null?400:(!track.Playing?150:33);
             if(!preview && tick.Interval.TotalMilliseconds!=interval)tick.Interval=TimeSpan.FromMilliseconds(interval);
             if(idle)return;
-            double time=track==null?0:clock.Seconds+adjustment;
+            double time=track==null?0:clock.Seconds+TotalAdvance;
             var frame=Frame.Pick(track,result,time,prefs.Translation,prefs.Locale);
             if(DateTime.UtcNow < noticeUntil) {
                 if(prefs.Second)frame.Below=notice;
                 else frame=new Frame(notice,"");
             }
-            caption.Set(frame.Main,frame.Below,frame.Active,time,prefs,Width,previewTheme);
+            caption.Set(frame.Main,frame.Below,frame.Active,time,prefs,Width,previewTheme,previewFont);
             if(toolbar.Visibility==Visibility.Visible) {
                 string subtitle=track==null?T("轻词")+"  ·  Apple Music":(track.Playing?"":T("已暂停")+"  ·  ")+track.Label;
+                if(DateTime.UtcNow<timingUntil)
+                    subtitle=T(adjustment==0?"全局校准":"本曲总校准")+"  ·  "+TimeLabel(TotalAdvance);
                 if(info.Text!=subtitle)info.Text=subtitle;
             }
         }
