@@ -86,6 +86,7 @@ namespace AirLyrics
             panel.Closed+=(s,e)=>{
                 if(menu==panel)menu=null;
                 PreviewColor(null);
+                EnsureLayer();
                 if(!closing && !IsMouseOver)leave.Start();
             };
             panel.OpenAt(Forms.Cursor.Position);

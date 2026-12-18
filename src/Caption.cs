@@ -139,6 +139,14 @@ namespace AirLyrics
         Typeface typeface=Face;
         Line active;
         double progress, speed, area, spacing, lineGap;
+        internal Rect InkBounds {
+            get {
+                if(upper==null || ActualWidth<=0 || ActualHeight<=0)return Rect.Empty;
+                double width=Math.Max(upper.Width,lower?.Width??0);
+                double height=upper.Height+VisibleGap+(lower?.Height??0);
+                return new Rect((ActualWidth-width)*.5-3,(ActualHeight-height)*.5-3,width+6,height+10);
+            }
+        }
         internal double TextWidth => upper?.Width ?? 0;
         internal double HighlightEdge => progress;
         internal double VisibleGap => lower==null ? 0 : lineGap;

@@ -89,9 +89,10 @@ namespace AirLyrics
             leave.Interval=TimeSpan.FromMilliseconds(420);
             leave.Tick+=(s,e)=>{leave.Stop();if(!dragging&&!IsMouseOver&&menu?.IsVisible!=true)ShowTools(false);};
             tick.Interval=TimeSpan.FromMilliseconds(33); tick.Tick+=(s,e)=>Draw();
-            poll.Interval=TimeSpan.FromMilliseconds(420); poll.Tick+=(s,e)=>Poll();
+            poll.Interval=TimeSpan.FromMilliseconds(420); poll.Tick+=(s,e)=>{EnsureLayer();Poll();};
             Loaded+=(s,e)=>{
                 if(automatic && prefs.LockOnStart)SetLocked(true,false);
+                else EnsureLayer(true);
                 Draw();Poll();tick.Start();poll.Start();life.Start();
             };
             Closed+=(s,e)=>{
@@ -101,7 +102,7 @@ namespace AirLyrics
                 menu?.Close();icon?.Dispose();
             };
         }
-        void DisplayChanged(object s,EventArgs e) => Dispatcher.BeginInvoke(new Action(()=>SizeOverlay(true)));
+        void DisplayChanged(object s,EventArgs e) => Dispatcher.BeginInvoke(new Action(()=>{SizeOverlay(true);EnsureLayer(true);}));
         void SizeOverlay(bool preserve)
         {
             var area=SystemParameters.WorkArea;
@@ -226,6 +227,7 @@ namespace AirLyrics
             if(locked)ShowTools(false);
             int s=GetStyle(hwnd,EXSTYLE);
             SetStyle(hwnd,EXSTYLE,locked?(s|Transparent):(s&~Transparent));
+            EnsureLayer(true);
             if(userAction && prefs.LockOnStart!=value) {prefs.LockOnStart=value; Save();}
             if(locked && userAction) Flash(T("已锁定  ·  单击托盘图标或重开快捷方式解锁"));
         }

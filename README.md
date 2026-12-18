@@ -2,7 +2,7 @@
 
 Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。切歌时自动加载 Apple Music 歌词，支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
 
-**[下载 Windows x64 便携版 1.7.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.7.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.7.1](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.7.1-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -13,6 +13,8 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 3. 右键歌词或系统托盘图标打开菜单。拖动歌词调整位置，滚动鼠标滚轮调整字号，双击锁定。单击托盘图标即可解锁。
 
 想随 Apple Music 启动时，在解压目录打开 PowerShell，运行一次 `.\Follow.ps1` 注册当前用户的启动任务。移除任务可运行 `.\Follow.ps1 -Disable`。启动联动依赖系统事件日志。程序没有数字签名，受管理的电脑可能限制运行。
+
+歌词默认置顶。切换窗口或其他悬浮窗挡住歌词时，轻词会自动恢复置顶，保留原来的位置和鼠标穿透状态。隐藏到托盘后不会自动弹出。独占全屏应用和系统安全界面可能仍会盖住歌词。
 
 ## 右键菜单与排版
 
@@ -89,10 +91,10 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.7.0-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.7.1-win-x64.zip` 的 SHA-256 为
 
 ```text
-89be909481cd30698cfbde21e4253378c00ba98d649dd8c8f085be14571733d7
+d369e798421815de6ab25b9fd32c11f68e008fa1a8d3a3ae61a8e858dbf0a0b2
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。

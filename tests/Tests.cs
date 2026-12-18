@@ -30,9 +30,7 @@ namespace AirLyrics {
                 if(toolbar.Visibility!=Visibility.Visible || !info.IsVisible) throw new Exception("hover UI");
                 SetLocked(true);
                 if((GetStyle(hwnd,EXSTYLE)&Transparent)==0) throw new Exception("lock");
-                Hide();
-                if(IsVisible) throw new Exception("hide");
-                Restore();
+                await TestLayer();
                 await System.Threading.Tasks.Task.Delay(180);
                 if(!IsVisible || (GetStyle(hwnd,EXSTYLE)&Transparent)!=0) throw new Exception("restore");
                 Console.WriteLine("PASS native topmost, toolbar, lock, hide, tray, restore and unlock");
