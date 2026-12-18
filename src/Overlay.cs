@@ -40,7 +40,7 @@ namespace AirLyrics
         int misses;
         DateTime nextCheck=DateTime.MaxValue, idleSince=DateTime.UtcNow;
         DateTime noticeUntil=DateTime.MinValue, timingUntil=DateTime.MinValue;
-        string notice="",key="";
+        string notice="",key="",previousAppleId;
         CancellationTokenSource lookup;
         Track track;
         MatchResult result;
@@ -231,6 +231,11 @@ namespace AirLyrics
                 if(!changed && track.Playing && t.Playing && t.Updated<track.Updated)return;
                 if(!changed && t.Duration<=0)t.Duration=track.Duration;
                 if(clock.Sync(t))transition.Reset();
+                if(changed) {
+                    // During a skip the previous lyrics may still be visible in Apple's sidebar.
+                    previousAppleId=track!=null && track.Key!=t.Key
+                        ? (result?.Source=="Apple Music" ? result.Song?.Id : lastReference?.Id) : null;
+                }
                 track=t;
                 if(changed) {
                     timingUntil=DateTime.MinValue;
@@ -240,6 +245,18 @@ namespace AirLyrics
                 if(!loading && !checking && DateTime.UtcNow>=nextCheck) Recheck();
             }
             finally { reading=false; }
+        }
+        async Task<MatchResult> CheckPanel(Track t,CancellationToken token,bool allowOpen)
+        {
+            if(ephemeral || !prefs.AutoLoadApple || closing)return null;
+            using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
+            panelRequest=request;
+            try {
+                var match=await appleLoader.Load(t,sources,request.Token,allowOpen,previousAppleId);
+                return request.IsCancellationRequested ? null : match;
+            }
+            catch(Exception) when (!token.IsCancellationRequested) {return null;}
+            finally {if(panelRequest==request)panelRequest=null;}
         }
         async void Fetch(bool refresh)
         {
@@ -265,14 +282,7 @@ namespace AirLyrics
                 if(!ephemeral && prefs.AutoLoadApple && string.IsNullOrEmpty(local)) {
                     match=await Task.Run(()=>sources.Recheck(t,token),token);
                     token.ThrowIfCancellationRequested();
-                    if(match==null && prefs.AutoLoadApple) {
-                        using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
-                        panelRequest=request;
-                        try { match=await appleLoader.Load(t,sources,request.Token); }
-                        catch(OperationCanceledException) when (!token.IsCancellationRequested) {}
-                        catch(Exception) when (!token.IsCancellationRequested) { /* Use normal lookup. */ }
-                        finally {if(panelRequest==request)panelRequest=null;}
-                    }
+                    if(match==null)match=await CheckPanel(t,token,true);
                 }
                 token.ThrowIfCancellationRequested();
                 if(match==null)match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
@@ -309,8 +319,11 @@ namespace AirLyrics
             bool auto=prefs.AutoSync;
             double position=clock.Seconds+TotalAdvance;
             try {
+                // Retry slow or manually opened panels without toggling either sidebar.
+                var visible=current?.Song==null ? await CheckPanel(t,token,false) : null;
+                token.ThrowIfCancellationRequested();
                 var update=await Task.Run(()=>{
-                    var native=sources.Recheck(t,token);
+                    var native=visible??sources.Recheck(t,token);
                     double shift=0,scale=1;
                     var aligned=current;
                     if(native?.Song!=null && native.Song!=reference) {

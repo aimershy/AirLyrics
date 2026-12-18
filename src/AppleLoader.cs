@@ -33,7 +33,8 @@ namespace AirLyrics
 
         // Keep UI Automation calls off WPF's dispatcher. A short-lived MTA
         // worker may finish restoring the panel even when the overlay exits.
-        internal async Task<MatchResult> Load(Track expected,Sources sources,CancellationToken token)
+        internal async Task<MatchResult> Load(Track expected,Sources sources,CancellationToken token,
+            bool allowOpen=true,string previousId=null)
         {
             await serial.WaitAsync(token).ConfigureAwait(false);
             try {
@@ -48,7 +49,8 @@ namespace AirLyrics
                             return read.Wait(700,token) && expected.SameRecording(read.Result) && !token.IsCancellationRequested;
                         }
                         if(StillCurrent()) {
-                            match=Read(Connect(),rows=>sources.MatchPanel(expected,rows,token),token);
+                            match=Read(Connect(),rows=>sources.MatchPanel(expected,rows,token,previousId),
+                                token,allowOpen?2000:0,allowOpen);
                             if(match!=null && StillCurrent())sources.RememberApple(expected,match);
                             else match=null;
                         }
@@ -64,11 +66,11 @@ namespace AirLyrics
         // Only undo our own transition. Leave an already-open panel alone, and
         // honor manual changes made while waiting for the cache to be populated.
         internal static MatchResult Read(IApplePanel panel,Func<string[],MatchResult> match,
-            CancellationToken token,int budgetMs=2000)
+            CancellationToken token,int budgetMs=2000,bool allowOpen=true)
         {
             if(panel==null || token.IsCancellationRequested || !panel.Available)return null;
             int initial=panel.LyricsState,queue=panel.QueueState;
-            if(initial!=On && (initial!=Off || (queue!=Off && queue!=On)))return null;
+            if(initial!=On && (!allowOpen || initial!=Off || (queue!=Off && queue!=On)))return null;
             bool opened=false,observed=false;
             var timer=Stopwatch.StartNew();
             try {

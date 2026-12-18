@@ -2,7 +2,7 @@
 
 Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。切歌时自动加载 Apple Music 歌词，支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
 
-**[下载 Windows x64 便携版 1.6.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.6.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.6.1](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.6.1-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -37,7 +37,9 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 在 Apple Music 窗口可见时，可能短暂看到面板展开。轻词不模拟鼠标或键盘输入，不主动激活或还原播放器。若歌词按钮不可用、播放器界面改变或歌曲没有同步歌词，轻词会继续尝试已有来源。可在右键菜单单独关闭这项功能。
 
-轻词会在本机比对面板中的多句歌词和缓存的时间戳。匹配明确后，仅将曲目标识的哈希值和 Apple 曲目编号保存到 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，帮助英文歌名对应中文歌词。再次播放仍须验证 Apple 缓存和时长。删除该文件可清除关联。
+有些歌曲的歌词时间只标到最后一句，歌曲还会继续播放一段尾奏。轻词会在本机按顺序核对面板中的多句歌词，确认与缓存匹配后允许这段时长差。面板加载较慢时，如果仍未找到歌词，轻词会复查已经打开的面板，不会反复展开侧栏。
+
+匹配明确后，仅将曲目标识的哈希值和 Apple 曲目编号保存到 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，帮助英文歌名对应中文歌词。再次播放仍须验证 Apple 缓存和时长。删除该文件可清除关联。
 
 ## 自动校准
 
@@ -81,10 +83,10 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.6.0-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.6.1-win-x64.zip` 的 SHA-256 为
 
 ```text
-72eab4e956a2097efc5aa6874b2457542987b284d0ad9c4ff04ef47392aec90c
+278a3f814cab266f4932c85cc7c87ad6b35b34e94ce7a559017fc2aab2ad1eeb
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。

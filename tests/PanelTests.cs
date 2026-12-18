@@ -32,6 +32,11 @@ namespace AirLyrics
             Check(Read(open)==match && open.Changes==0 && open.LyricsState==1,"manual panel preserved");
             var closed=new Panel();
             Check(Read(closed)==match && closed.Changes==2 && closed.LyricsState==0,"temporary panel");
+            var late=new Panel{QueueState=1};
+            MatchResult Retry()=>AppleLoader.Read(late,rows=>match,CancellationToken.None,0,false);
+            Check(Retry()==null && late.Changes==0 && late.QueueState==1,"no reopening during retry");
+            late.LyricsState=1;late.QueueState=0;
+            Check(Retry()==match && late.Changes==0,"read late lyrics without changing the sidebar");
             var queue=new Panel{QueueState=1};
             Check(Read(queue)==match && queue.Changes==2 && queue.QueueState==1 && queue.LyricsState==0,"restore queue");
             var disabled=new Panel{Available=false};

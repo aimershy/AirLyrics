@@ -137,6 +137,17 @@ namespace AirLyrics
         static bool Fits(Track t,Lyrics song) =>
             t!=null && t.Duration>0 && song!=null && song.Duration>0 && Math.Abs(song.Duration-t.Duration)<1.35;
 
+        // Apple sometimes uses the end of the last sung line for TTML duration.
+        // Only corroborated text or a verified catalog link may use this window.
+        static bool FitsVerified(Track t,Lyrics song)
+        {
+            if(Fits(t,song))return true;
+            if(t==null || song==null || t.Duration<=0 || song.Duration<=0 || song.Lines.Count==0)return false;
+            double tail=t.Duration-song.Duration;
+            return tail>0 && tail<=Math.Min(90,t.Duration*.35) &&
+                Math.Abs(song.Lines.Max(l=>l.End)-song.Duration)<1.35;
+        }
+
         string RememberedId(Track t)
         {
             lock(gate) return AppleLinks().TryGetValue(Preferences.Hash(CacheKey(t)),out var saved)
@@ -147,12 +158,12 @@ namespace AirLyrics
         // A hit based on recency alone in Local() never records anything by itself.
         internal void RememberApple(Track t, MatchResult match)
         {
-            if(match?.Source!=Apple || !Fits(t,match.Song) || string.IsNullOrWhiteSpace(t.Title) ||
+            if(match?.Source!=Apple || !FitsVerified(t,match.Song) || string.IsNullOrWhiteSpace(t.Title) ||
                 !long.TryParse(match.Song.Id,System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture,out long id) || id<=0 ||
                 match.Song.Id!=id.ToString(System.Globalization.CultureInfo.InvariantCulture))return;
             lock(gate) {
-                if(!index.Any(item=>item.Value.Song.Id==match.Song.Id && Fits(t,item.Value.Song) &&
+                if(!index.Any(item=>item.Value.Song==match.Song && FitsVerified(t,item.Value.Song) &&
                     File.Exists(item.Key)))return;
                 string key=Preferences.Hash(CacheKey(t));
                 var links=AppleLinks();
@@ -201,12 +212,12 @@ namespace AirLyrics
             foreach(var d in dirs) foreach(var item in Files(d.FullName)) yield return item;
         }
 
-        Entry[] Current(Track t, CancellationToken token)
+        Entry[] Current(Track t, CancellationToken token,bool forPanel=false)
         {
             lock(gate) {
                 token.ThrowIfCancellationRequested();
                 // Never read unrelated HTTP cache entries. Bound work for very large libraries.
-                string wanted=RememberedId(t);
+                string saved=RememberedId(t),wanted=saved;
                 var files = Files(cacheRoot).Where(f => f.Length > 10 && f.Length < 4194304)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
                 var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -233,13 +244,14 @@ namespace AirLyrics
                         }
                         if(older && entry.Song.Id!=wanted)continue;
                         live.Add(file.FullName);
-                        if(entry.Song.Id==wanted && Fits(t,entry.Song))wanted=null;
+                        if(entry.Song.Id==wanted && FitsVerified(t,entry.Song))wanted=null;
                     }
                     catch { /* Apple may still be writing. Try again at the next scan. */ }
                 }
                 foreach(var key in index.Keys.Where(k=>!live.Contains(k)).ToArray())index.Remove(key);
                 if(olderIds.Count>files.Length+500)olderIds.Clear();
-                return index.Values.Where(e => Fits(t,e.Song))
+                return index.Values.Where(e => Fits(t,e.Song) ||
+                    ((forPanel || (saved!=null && e.Song.Id==saved)) && FitsVerified(t,e.Song)))
                     .OrderBy(e=>Math.Abs(e.Song.Duration-t.Duration)).ThenByDescending(e=>e.Written).ToArray();
             }
         }
@@ -257,7 +269,7 @@ namespace AirLyrics
             if (choices.Length == 0) return null;
             string saved=RememberedId(t);
             if(saved!=null) {
-                var verified=choices.FirstOrDefault(e=>e.Song.Id==saved && Fits(t,e.Song));
+                var verified=choices.FirstOrDefault(e=>e.Song.Id==saved && FitsVerified(t,e.Song));
                 if(verified!=null)return Richest(choices,verified);
             }
             string key = Online.Key(t.Title);
@@ -515,24 +527,33 @@ namespace AirLyrics
 
         // UIA row names may contain time labels. Confirm several independent
         // phrases in the existing cache, without relying on translated titles.
-        internal MatchResult MatchPanel(Track t,string[] rows,CancellationToken token)
+        internal MatchResult MatchPanel(Track t,string[] rows,CancellationToken token,string previousId=null)
         {
             if(rows==null || rows.Length<3 || t.Duration<=0)return null;
             var visible=rows.Where(r=>!string.IsNullOrWhiteSpace(r)).Select(Online.Key)
                 .Where(r=>r.Length>=4).Distinct().Take(16).ToArray();
             if(visible.Length<3)return null;
-            var choices=Current(t,token);
+            var choices=Current(t,token,true);
             Entry found=null;
             foreach(var entry in choices) {
                 token.ThrowIfCancellationRequested();
                 if(string.IsNullOrEmpty(entry.Song.Id))continue;
-                var lines=entry.Song.Lines.Select(l=>Online.Key(l.Text)).Where(s=>s.Length>=4).Distinct();
-                var matches=lines.Where(line=>visible.Any(r=>r.Contains(line))).ToArray();
-                if(matches.Length<3 || matches.Sum(x=>x.Length)<14)continue;
+                var lines=entry.Song.Lines.Select(l=>Online.Key(l.Text)).Where(s=>s.Length>=4).ToArray();
+                var matches=new HashSet<string>();
+                int next=0;
+                foreach(var row in visible) {
+                    int at=Array.FindIndex(lines,next,line=>row.Contains(line));
+                    if(at<0)continue;
+                    matches.Add(lines[at]);
+                    next=at+1;
+                }
+                if(matches.Count<3 || matches.Sum(x=>x.Length)<14)continue;
+                if(!Fits(t,entry.Song) && (matches.Count<4 || matches.Count<visible.Length*.65 ||
+                    matches.Sum(x=>x.Length)<20))continue;
                 if(found!=null && entry.Song.Id!=found.Song.Id)return null;
                 found=entry;
             }
-            return found==null ? null : new MatchResult(Richest(choices,found).Song,Apple);
+            return found==null || found.Song.Id==previousId ? null : new MatchResult(Richest(choices,found).Song,Apple);
         }
 
         public MatchResult Recheck(Track t,CancellationToken token)
