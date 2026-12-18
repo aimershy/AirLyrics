@@ -1,4 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Web.Script.Serialization;
 
 namespace AirLyrics
 {
@@ -11,6 +15,72 @@ namespace AirLyrics
 
         static MatchResult Sample(string source, string text) => new MatchResult(Lyrics.ParseLrc(text), source);
         static bool Near(double actual, double expected) => Math.Abs(actual - expected) < .0001;
+
+        static void TestAppleLinks()
+        {
+            // Use an isolated synthetic cache next to the test binary. No real Apple
+            // directory, saved settings, or network lookups are involved.
+            string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"lyrics-test-"+Guid.NewGuid().ToString("N"));
+            string cache=Path.Combine(root,"cache");
+            string links=Path.Combine(root,"apple-ids.json");
+            string first=Path.Combine(cache,"syllable-lyrics-a.json");
+            string other=Path.Combine(cache,"ttmlLyrics-b.json");
+            var serializer=new JavaScriptSerializer();
+            void Write(string path,string songId,int seconds) {
+                string ttml="<tt><body dur='"+seconds+"s'><p begin='5s' end='8s'>合成测试片段</p>"+
+                    "<p begin='9s' end='10s'>合成第二句</p><p begin='11s' end='13s'>合成第三句</p></body></tt>";
+                File.WriteAllText(path,serializer.Serialize(new { data=new[] { new { id=songId,attributes=new { ttml } } } }));
+            }
+            var track=Track.From("Synthetic track","Test artist","Test album");
+            track.Duration=123;
+            const string id="8654321098";
+            var token=CancellationToken.None;
+            try {
+                Directory.CreateDirectory(cache);
+                Write(first,id,123);
+                var source=new Sources(cache,links);
+                var match=source.Recheck(track,token);
+                Check(match?.Song?.Id==id && !File.Exists(links), "recency alone never writes a link");
+                source.RememberApple(track,new MatchResult(match.Song,"AMLL"));
+                source.RememberApple(track,new MatchResult(new Lyrics { Id="invalid", Duration=123 },"Apple Music"));
+                source.RememberApple(track,new MatchResult(new Lyrics { Id="9876", Duration=123 },"Apple Music"));
+                Check(!File.Exists(links), "reject unverified ID, nonnumeric ID and foreign source");
+                var cues=new[]{"00:05 合成测试片段","合成第二句","合成第三句"};
+                Check(source.MatchPanel(track,cues,token)?.Song.Id==id,"confirm three panel phrases");
+                Check(source.MatchPanel(track,new[]{"合成测试片段","错误的一句","合成第三句"},token)==null,
+                    "two fragments are insufficient");
+                source.RememberApple(track,match);
+                string raw=File.ReadAllText(links);
+                var pairs=serializer.Deserialize<Dictionary<string,long>>(raw);
+                Check(pairs.Count==1 && pairs[Preferences.Hash(Sources.CacheKey(track))]==8654321098L &&
+                    raw==serializer.Serialize(pairs), "only a recording hash and an Apple ID are stored");
+                File.SetLastWriteTimeUtc(first,DateTime.UtcNow.AddDays(-1));
+                Write(other,"8123456789",123);
+                Check(source.MatchPanel(track,cues,token)==null,"ambiguous panel content must not be linked");
+                // Restrict the ordinary scan to one file, leaving the trusted ID outside it.
+                var replay=new Sources(cache,links,recentLimit:1);
+                Check(replay.Recheck(track,token)?.Song?.Id==id, "verified track wins over a new same-length song");
+                var resolved=replay.Resolve(track,null,false,false,token).GetAwaiter().GetResult();
+                Check(resolved.Song?.Id==id, "offline lookup after restart");
+                Write(first,id,131);
+                Check(replay.Recheck(track,token)==null, "revalidate duration even on an ID match");
+                File.Delete(first);
+                Check(replay.Resolve(track,null,false,false,token).GetAwaiter().GetResult().Song==null,
+                    "missing Apple data cannot be resurrected from the index");
+                Check(File.ReadAllText(links)==raw, "lookups never change the index");
+                File.WriteAllText(links,"{broken");
+                File.SetLastWriteTimeUtc(other,DateTime.UtcNow);
+                Check(new Sources(cache,links).Recheck(track,token)?.Song?.Id=="8123456789" &&
+                    File.ReadAllText(links)=="{broken", "damaged index falls back without writing");
+            }
+            finally {
+                File.Delete(first);
+                File.Delete(other);
+                File.Delete(links);
+                if(Directory.Exists(cache))Directory.Delete(cache);
+                if(Directory.Exists(root))Directory.Delete(root);
+            }
+        }
 
         // Ten synthetic phrases across nearly four minutes. A single deliberately
         // inaccurate native timestamp should not bend the rest of the timeline.
@@ -141,6 +211,7 @@ namespace AirLyrics
             Check(Near(overlapping[0].End, 11) && Near(overlapping[1].End, 12) &&
                 Near(overlapping[2].Start, 13), "clip overlapping syllables, keep rests");
             TestCalibration();
+            TestAppleLinks();
             Console.WriteLine("PASS stable source upgrades, master isolation and overlapping syllables");
         }
     }

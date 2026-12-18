@@ -15,23 +15,25 @@ namespace AirLyrics
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
         static extern int GetPackageFamilyName(IntPtr handle,ref uint length,StringBuilder family);
+        internal static bool IsPlayer(Process p)
+        {
+            try {
+                if(p.SessionId!=session)return false;
+                IntPtr handle=OpenProcess(QueryLimited,false,p.Id);
+                if(handle==IntPtr.Zero)return false;
+                try {
+                    uint cap=192;
+                    var name=new StringBuilder((int)cap);
+                    return GetPackageFamilyName(handle,ref cap,name)==0 &&
+                        string.Equals(name.ToString(),Family,StringComparison.OrdinalIgnoreCase);
+                } finally {CloseHandle(handle);}
+            } catch (InvalidOperationException) {} catch(System.ComponentModel.Win32Exception) {}
+            return false;
+        }
         public static bool IsOpen()
         {
-            foreach(var p in Process.GetProcessesByName("AppleMusic")) {
-                using(p) {
-                    try {
-                        if(p.SessionId!=session) continue;
-                        IntPtr handle=OpenProcess(QueryLimited,false,p.Id);
-                        if(handle==IntPtr.Zero) continue;
-                        try {
-                            uint cap=192;
-                            var name=new StringBuilder((int)cap);
-                            if(GetPackageFamilyName(handle,ref cap,name)==0 && string.Equals(name.ToString(),Family,StringComparison.OrdinalIgnoreCase))
-                                return true;
-                        } finally {CloseHandle(handle);}
-                    } catch (InvalidOperationException) {} catch(System.ComponentModel.Win32Exception) {}
-                }
-            }
+            foreach(var p in Process.GetProcessesByName("AppleMusic"))
+                using(p)if(IsPlayer(p))return true;
             return false;
         }
         readonly Func<bool> running;

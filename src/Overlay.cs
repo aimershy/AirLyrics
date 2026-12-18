@@ -21,6 +21,8 @@ namespace AirLyrics
         const int EXSTYLE=-20, Transparent=0x20, ToolWindow=0x80;
         readonly Sources sources=new Sources();
         readonly Playback player=new Playback();
+        readonly AppleLoader appleLoader=new AppleLoader();
+        CancellationTokenSource panelRequest;
         readonly PlayClock clock=new PlayClock();
         readonly DispatcherTimer poll=new DispatcherTimer(), tick=new DispatcherTimer(), leave=new DispatcherTimer();
         readonly Preferences prefs;
@@ -125,6 +127,13 @@ namespace AirLyrics
         void ResizeText(int amount) {
             prefs.Size=Math.Min(60,Math.Max(18,prefs.Size+amount));
             SizeOverlay(true);SavePosition();Flash(T("字号")+"  "+prefs.Size);
+        }
+        void SetAutoLoadApple(bool enabled)
+        {
+            prefs.AutoLoadApple=enabled;
+            if(ephemeral)return;
+            if(!enabled)panelRequest?.Cancel();
+            else if(track!=null && result?.Source!="本地文件" && result?.Source!="Apple Music")Fetch(false);
         }
         void SetAutoSync(bool enabled)
         {
@@ -252,7 +261,21 @@ namespace AirLyrics
                 token.ThrowIfCancellationRequested();
                 if(track==null || closing)return;
                 t=track;
-                var match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
+                MatchResult match=null;
+                if(!ephemeral && prefs.AutoLoadApple && string.IsNullOrEmpty(local)) {
+                    match=await Task.Run(()=>sources.Recheck(t,token),token);
+                    token.ThrowIfCancellationRequested();
+                    if(match==null && prefs.AutoLoadApple) {
+                        using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
+                        panelRequest=request;
+                        try { match=await appleLoader.Load(t,sources,request.Token); }
+                        catch(OperationCanceledException) when (!token.IsCancellationRequested) {}
+                        catch(Exception) when (!token.IsCancellationRequested) { /* Use normal lookup. */ }
+                        finally {if(panelRequest==request)panelRequest=null;}
+                    }
+                }
+                token.ThrowIfCancellationRequested();
+                if(match==null)match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
                 if(token.IsCancellationRequested || closing)return;
                 result=match;
                 Draw();

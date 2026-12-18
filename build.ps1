@@ -12,7 +12,7 @@ $refs+="/reference:$md"
 $files=Get-ChildItem -Path .\src\*.cs | Select-Object -ExpandProperty FullName
 $flags=@('/nologo','/optimize+','/platform:x64','/langversion:10','/codepage:65001','/utf8output','/deterministic')
 if($Test){
-    & $roslyn @flags @refs /target:exe /main:AirLyrics.Tests /out:build\Tests.exe @files tests\Tests.cs tests\SpacingTests.cs tests\MenuTests.cs tests\UpgradeTests.cs tests\ClockTests.cs
+    & $roslyn @flags @refs /target:exe /main:AirLyrics.Tests /out:build\Tests.exe @files tests\Tests.cs tests\SpacingTests.cs tests\MenuTests.cs tests\UpgradeTests.cs tests\ClockTests.cs tests\PanelTests.cs
     if($LASTEXITCODE){throw 'Tests failed to compile'}
     & .\build\Tests.exe
     if($LASTEXITCODE){throw 'Tests failed'}

@@ -35,6 +35,11 @@ namespace AirLyrics
             ["默认字体"]=new[]{"預設字型","Default font","標準フォント"},
             ["搜索本机字体"]=new[]{"搜尋電腦上的字型","Search installed fonts","フォントを検索"},
             ["未找到匹配的字体"]=new[]{"找不到相符的字型","No fonts found","該当するフォントがありません"},
+            ["自动加载 Apple Music 歌词"]=new[]{"自動載入 Apple Music 歌詞","Auto-load Apple Music lyrics","Apple Music の歌詞を自動取得"},
+            ["缺少本机歌词时，短暂打开 Apple Music 歌词面板，加载后恢复。"]=new[]{
+                "本機沒有歌詞時，會暫時開啟 Apple Music 歌詞面板，載入後恢復原狀。",
+                "If local lyrics are missing, briefly opens the Apple Music\nlyrics panel and restores it after loading.",
+                "端末に歌詞がない場合は Apple Music の歌詞パネルを\n一時的に開き、読み込み後に元の状態に戻します。"},
             ["自动校准"]=new[]{"自動校準","Auto-sync","自動同期"},
             ["切歌时自动对齐，播放中持续纠偏。手动校准仍生效。"]=new[]{
                 "切換歌曲時自動對齊，播放中持續修正時間差。手動校準仍有效。",

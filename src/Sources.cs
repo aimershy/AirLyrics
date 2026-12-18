@@ -23,6 +23,7 @@ namespace AirLyrics
         public double LineGap = 8;
         public double GlobalAdvance = 0;
         public bool AutoSync = true;
+        public bool AutoLoadApple = true;
         public bool LockOnStart = false, Second = true, OnlineEnabled = true, Panel = false, Highlight = true, Translation = true;
         public double? Left, Top;
         public Dictionary<string, double> Adjustments = new Dictionary<string, double>();
@@ -82,21 +83,94 @@ namespace AirLyrics
     {
         const string Apple = "Apple Music";
         class Entry {
-            public Lyrics Song; public DateTime Written; public string Fingerprint;
+            public Lyrics Song; public DateTime Written; public long Size; public string Fingerprint;
         }
         readonly Dictionary<string,Entry> index = new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string,(DateTime Written,long Size,string Id)> olderIds =
+            new Dictionary<string,(DateTime,long,string)>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,MatchResult> known = new Dictionary<string,MatchResult>();
         // A different master may share all three credits. Use the player's duration, not
         // Lyrics.Duration, which for LRC usually ends at the last sung syllable.
         internal static string CacheKey(Track t) => t.Key + "\n" +
             Math.Round(t.Duration * 1000).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        static readonly string Cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            @"Packages\AppleInc.AppleMusicWin_nzyj5cx40ttqa\AC\INetCache");
+        readonly string cacheRoot, linksFile;
+        readonly int recentLimit;
+        Dictionary<string,long> appleLinks;
+        const int MaxLinks = 8192;
         readonly object gate = new object();
         static readonly HttpClient client = new HttpClient(new HttpClientHandler {
             UseCookies = false, AllowAutoRedirect = false, SslProtocols = SslProtocols.Tls12,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
         }) { MaxResponseContentBufferSize = 1024 * 1024, Timeout = TimeSpan.FromSeconds(4) };
+
+        internal Sources() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            @"Packages\AppleInc.AppleMusicWin_nzyj5cx40ttqa\AC\INetCache"),
+            Path.Combine(Preferences.Folder,"apple-ids.json")) {}
+
+        internal Sources(string cacheRoot, string linksFile, int recentLimit=500)
+        {
+            this.cacheRoot=cacheRoot;
+            this.linksFile=linksFile;
+            this.recentLimit=recentLimit;
+        }
+
+        // The persistent index contains only hashed recording keys and numeric Apple IDs.
+        // The lyrics themselves must still be present in Apple's cache on every lookup.
+        Dictionary<string,long> AppleLinks()
+        {
+            if(appleLinks!=null)return appleLinks;
+            appleLinks=new Dictionary<string,long>();
+            try {
+                var file=new FileInfo(linksFile);
+                if(!file.Exists || file.Length>1024*1024 || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    return appleLinks;
+                var data=new JavaScriptSerializer { RecursionLimit=4 }
+                    .Deserialize<Dictionary<string,long>>(File.ReadAllText(linksFile));
+                if(data!=null)foreach(var pair in data.Take(MaxLinks))
+                    if(pair.Value>0 && Regex.IsMatch(pair.Key,@"\A[0-9A-F]{32}\z"))
+                        appleLinks[pair.Key]=pair.Value;
+            }
+            catch { /* A missing or damaged index must not prevent a normal search. */ }
+            return appleLinks;
+        }
+
+        static bool Fits(Track t,Lyrics song) =>
+            t!=null && t.Duration>0 && song!=null && song.Duration>0 && Math.Abs(song.Duration-t.Duration)<1.35;
+
+        string RememberedId(Track t)
+        {
+            lock(gate) return AppleLinks().TryGetValue(Preferences.Hash(CacheKey(t)),out var saved)
+                ? saved.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+        }
+
+        // Called explicitly only after the caller has corroborated this association.
+        // A hit based on recency alone in Local() never records anything by itself.
+        internal void RememberApple(Track t, MatchResult match)
+        {
+            if(match?.Source!=Apple || !Fits(t,match.Song) || string.IsNullOrWhiteSpace(t.Title) ||
+                !long.TryParse(match.Song.Id,System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out long id) || id<=0 ||
+                match.Song.Id!=id.ToString(System.Globalization.CultureInfo.InvariantCulture))return;
+            lock(gate) {
+                if(!index.Any(item=>item.Value.Song.Id==match.Song.Id && Fits(t,item.Value.Song) &&
+                    File.Exists(item.Key)))return;
+                string key=Preferences.Hash(CacheKey(t));
+                var links=AppleLinks();
+                if(links.TryGetValue(key,out var prior) && prior==id)return;
+                var updated=new Dictionary<string,long>(links) { [key]=id };
+                if(updated.Count>MaxLinks)updated.Remove(links.Keys.First());
+                string temp=linksFile+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {
+                    Directory.CreateDirectory(Path.GetDirectoryName(linksFile));
+                    File.WriteAllText(temp,new JavaScriptSerializer().Serialize(updated),new UTF8Encoding(false));
+                    if(File.Exists(linksFile))File.Replace(temp,linksFile,null);
+                    else File.Move(temp,linksFile);
+                    appleLinks=updated;
+                }
+                catch { /* The verified in-memory result remains usable without disk access. */ }
+                finally { try { if(File.Exists(temp))File.Delete(temp); } catch {} }
+            }
+        }
 
         public static Lyrics LoadFile(string file)
         {
@@ -132,23 +206,40 @@ namespace AirLyrics
             lock(gate) {
                 token.ThrowIfCancellationRequested();
                 // Never read unrelated HTTP cache entries. Bound work for very large libraries.
-                var recent = Files(Cache).Where(f => f.Length > 10 && f.Length < 4194304)
-                    .OrderByDescending(f=>f.LastWriteTimeUtc).Take(500).ToArray();
-                var live = new HashSet<string>(recent.Select(f=>f.FullName), StringComparer.OrdinalIgnoreCase);
-                foreach (var key in index.Keys.Where(k=>!live.Contains(k)).ToArray()) index.Remove(key);
-                foreach(var file in recent) {
+                string wanted=RememberedId(t);
+                var files = Files(cacheRoot).Where(f => f.Length > 10 && f.Length < 4194304)
+                    .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
+                var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int olderBudget=500;
+                for(int i=0;i<files.Length;i++) {
                     token.ThrowIfCancellationRequested();
+                    var file=files[i];
+                    // Only a confirmed link warrants looking past the ordinary recent-file
+                    // window. Skip unrelated old IDs on subsequent scans of the same files.
+                    bool older=i>=recentLimit;
+                    if(older && wanted==null)break;
+                    if(older && olderIds.TryGetValue(file.FullName,out var seen) && seen.Id!=wanted &&
+                        seen.Written==file.LastWriteTimeUtc && seen.Size==file.Length)continue;
                     try {
-                        if(index.TryGetValue(file.FullName, out var old) && old.Written == file.LastWriteTimeUtc) continue;
-                        using var reader = new StreamReader(new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete), Encoding.UTF8);
-                        var song = Lyrics.ParseApple(reader.ReadToEnd());
-                        if(song == null) continue;
-                        index[file.FullName] = new Entry { Song=song, Written=file.LastWriteTimeUtc,
-                            Fingerprint=Online.Key(string.Join(" ",song.Lines.Select(l=>l.Text))) };
+                        if(!index.TryGetValue(file.FullName,out var entry) ||
+                            entry.Written!=file.LastWriteTimeUtc || entry.Size!=file.Length) {
+                            if(older && olderBudget--<=0)break;
+                            using var reader = new StreamReader(new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete), Encoding.UTF8);
+                            var song=Lyrics.ParseApple(reader.ReadToEnd());
+                            if(older)olderIds[file.FullName]=(file.LastWriteTimeUtc,file.Length,song?.Id);
+                            if(song==null || (older && song.Id!=wanted))continue;
+                            entry=index[file.FullName]=new Entry { Song=song, Written=file.LastWriteTimeUtc,Size=file.Length,
+                                Fingerprint=Online.Key(string.Join(" ",song.Lines.Select(l=>l.Text))) };
+                        }
+                        if(older && entry.Song.Id!=wanted)continue;
+                        live.Add(file.FullName);
+                        if(entry.Song.Id==wanted && Fits(t,entry.Song))wanted=null;
                     }
                     catch { /* Apple may still be writing. Try again at the next scan. */ }
                 }
-                return index.Values.Where(e => t.Duration > 0 && Math.Abs(e.Song.Duration-t.Duration) < 1.35)
+                foreach(var key in index.Keys.Where(k=>!live.Contains(k)).ToArray())index.Remove(key);
+                if(olderIds.Count>files.Length+500)olderIds.Clear();
+                return index.Values.Where(e => Fits(t,e.Song))
                     .OrderBy(e=>Math.Abs(e.Song.Duration-t.Duration)).ThenByDescending(e=>e.Written).ToArray();
             }
         }
@@ -161,14 +252,19 @@ namespace AirLyrics
                 .ThenByDescending(c=>c.Written).FirstOrDefault()??e;
         }
 
-        static Entry Local(Entry[] choices, Track t)
+        Entry Local(Entry[] choices, Track t)
         {
             if (choices.Length == 0) return null;
+            string saved=RememberedId(t);
+            if(saved!=null) {
+                var verified=choices.FirstOrDefault(e=>e.Song.Id==saved && Fits(t,e.Song));
+                if(verified!=null)return Richest(choices,verified);
+            }
             string key = Online.Key(t.Title);
             var estimated = DateTime.UtcNow.AddSeconds(-Math.Min(t.Position,86400));
             var recent = choices.Where(e => Math.Abs((e.Written-estimated).TotalSeconds) < 12 ||
                 (DateTime.UtcNow-e.Written).TotalSeconds < 9).ToList();
-            if (recent.Count == 1) return Richest(choices,recent[0]);
+            if (saved==null && recent.Count == 1) return Richest(choices,recent[0]);
             if (key.Length >= 3) {
                 var candidates = choices.Where(e=>e.Fingerprint.Contains(key)).ToList();
                 if(candidates.Count == 1 || (candidates.Count>1 && candidates[0].Song.Id.Length>0 &&
@@ -417,6 +513,28 @@ namespace AirLyrics
             catch { token.ThrowIfCancellationRequested();return current; }
         }
 
+        // UIA row names may contain time labels. Confirm several independent
+        // phrases in the existing cache, without relying on translated titles.
+        internal MatchResult MatchPanel(Track t,string[] rows,CancellationToken token)
+        {
+            if(rows==null || rows.Length<3 || t.Duration<=0)return null;
+            var visible=rows.Where(r=>!string.IsNullOrWhiteSpace(r)).Select(Online.Key)
+                .Where(r=>r.Length>=4).Distinct().Take(16).ToArray();
+            if(visible.Length<3)return null;
+            var choices=Current(t,token);
+            Entry found=null;
+            foreach(var entry in choices) {
+                token.ThrowIfCancellationRequested();
+                if(string.IsNullOrEmpty(entry.Song.Id))continue;
+                var lines=entry.Song.Lines.Select(l=>Online.Key(l.Text)).Where(s=>s.Length>=4).Distinct();
+                var matches=lines.Where(line=>visible.Any(r=>r.Contains(line))).ToArray();
+                if(matches.Length<3 || matches.Sum(x=>x.Length)<14)continue;
+                if(found!=null && entry.Song.Id!=found.Song.Id)return null;
+                found=entry;
+            }
+            return found==null ? null : new MatchResult(Richest(choices,found).Song,Apple);
+        }
+
         public MatchResult Recheck(Track t,CancellationToken token)
         {
             var found=Local(Current(t,token),t);
@@ -430,7 +548,13 @@ namespace AirLyrics
             var best=Local(choices,t);
             if(best!=null) return new MatchResult(best.Song,Apple);
             string key=CacheKey(t);
-            if (!refresh && t.Duration>0) lock(gate) if(known.TryGetValue(key, out var saved) && (network || saved.Source==Apple)) return saved;
+            if (!refresh && t.Duration>0) lock(gate) if(known.TryGetValue(key, out var saved)) {
+                if(saved.Source!=Apple && network)return saved;
+                if(saved.Source==Apple) {
+                    var live=choices.FirstOrDefault(e=>e.Song.Id==saved.Song.Id);
+                    if(live!=null)return new MatchResult(Richest(choices,live).Song,Apple);
+                }
+            }
             token.ThrowIfCancellationRequested();
             if(!network) return new MatchResult(null, "请在 Apple Music 打开歌词，或右键导入 LRC");
             var errors = 0;
