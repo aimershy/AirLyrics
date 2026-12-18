@@ -40,40 +40,6 @@ namespace AirLyrics {
             catch(Exception e){ Console.Error.WriteLine(e.Message); Environment.ExitCode=1; }
             finally { Close(); }
         }
-        internal void TestMenus()
-        {
-            var initial=prefs.Theme;
-            int k=0;
-            foreach(string code in AirLyrics.Language.Codes){
-                BuildMenu();
-                var languages=menu.Items.OfType<System.Windows.Forms.ToolStripMenuItem>()
-                    .Single(m=>m.Text.Contains("Language"));
-                languages.DropDownItems[k].PerformClick();
-                if(prefs.Locale!=code || (string)buttons[0].ToolTip!=T("缩小字号"))throw new Exception("language");
-                BuildMenu();
-                if(!menu.Items.OfType<System.Windows.Forms.ToolStripMenuItem>().Any(m=>m.Text==T("显示第二行")))throw new Exception("menu");
-                var theme=menu.Items.OfType<System.Windows.Forms.ToolStripMenuItem>()
-                    .Single(m=>m.Text.StartsWith(T("歌词颜色")));
-                if(theme.DropDownItems.Count!=10)throw new Exception("color count");
-                for(int i=0;i<Palette.Count;i++) {
-                    int before=prefs.Theme;
-                    PreviewColor(i);
-                    if(prefs.Theme!=before || previewTheme!=i)throw new Exception("preview isolation");
-                    PreviewColor(null);
-                    var choice=theme.DropDownItems[i];
-                    if(choice.Image==null || choice.Text!=Palette.Name(i,code))throw new Exception("swatch");
-                    choice.PerformClick();
-                    if(prefs.Theme!=i || previewTheme!=null)throw new Exception("theme");
-                }
-                var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
-                var restored=serializer.Deserialize<Preferences>(serializer.Serialize(prefs));
-                if(restored.Theme!=9 || restored.Locale!=code)throw new Exception("saved preferences");
-                Console.WriteLine("PASS "+code+" menu, toolbar, 10 colors, previews, saved preferences");
-                k++;
-            }
-            SwitchLanguage("zh-CN");
-            prefs.Theme=initial;
-        }
         internal void RenderPalette()
         {
             var bitmap=new RenderTargetBitmap(1000,312,96,96,PixelFormats.Pbgra32);
@@ -117,8 +83,7 @@ namespace AirLyrics {
             render.Render(grid);
             var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(render));
             using(var file=File.Create("build/"+filename+".png"))encoder.Save(file);
-            BuildMenu(); BuildMenu();
-            if(menu.Items.Count<14)throw new Exception("menu failure");
+
         }
     }
     static class Tests {
@@ -201,6 +166,7 @@ namespace AirLyrics {
             Expect(!follow.ShouldExit() && !follow.ShouldExit() && follow.ShouldExit(),"exit debounce");
         }
         [STAThread] static void Main(string[] args) {
+            if(args.Contains("--glass")) { Overlay.CheckBackdrop();return; }
             if(args.Contains("--live")) {
                 RunLive(args.Contains("--online"),args.Contains("--exit-test"));
                 return;
@@ -249,6 +215,7 @@ namespace AirLyrics {
             TestSweep();
             var w=new Overlay(true);
             w.ConfigureTest(false);
+            SpacingTests.Run();
             w.TestMenus();
             w.RenderPalette();
             w.RenderSample(true,false,false,"tools");

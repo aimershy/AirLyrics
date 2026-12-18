@@ -2,7 +2,7 @@
 
 Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。支持逐字高亮、双行翻译、点击穿透和逐曲校准。
 
-**[下载 Windows x64 便携版 1.2.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.2.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.3.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.3.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -13,6 +13,19 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 3. 右键歌词或系统托盘图标打开菜单。拖动歌词调整位置，滚动鼠标滚轮调整字号，双击锁定。单击托盘图标即可解锁。
 
 想随 Apple Music 启动时，在解压目录打开 PowerShell，运行一次 `.\Follow.ps1` 注册当前用户的启动任务。移除任务可运行 `.\Follow.ps1 -Disable`。启动联动依赖系统事件日志。程序没有数字签名，受管理的电脑可能限制运行。
+
+## 右键菜单与字间距
+
+右键歌词、右键托盘图标或点击悬浮工具栏的「···」打开菜单。可直接预览颜色、拖动滑杆调整字号与字距、开关中文翻译和逐字高亮。点击菜单外部或按 Esc 关闭。
+
+<p>
+  <img src="docs/menu.png" width="329" alt="浅色菜单与字间距滑杆">
+  <img src="docs/menu-dark.png" width="329" alt="Dark menu with character spacing controls">
+</p>
+
+**字间距** 可在 0 至 8 之间调节，步进为 0.5，默认 2。点击数值恢复默认，设为 0 使用原始排版。两行歌词按各自字号调整，逐字高亮跟随新的字形位置。含从右到左文本的行保留系统排版。
+
+菜单跟随 Windows 的浅色或深色外观。支持的 Windows 11 系统使用桌面背景模糊。上图为界面预览，实际底色随桌面变化。透明效果关闭或系统不支持时使用实色背景。
 
 ## 配色与语言
 
@@ -25,7 +38,7 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 ## 同步与隐私
 
 - 通过 Windows 媒体会话读取播放进度，优先使用手动导入的 LRC、TTML 或 Apple Music 本机缓存。程序不会修改播放器或录制音频。
-- 需要补充歌词或核对版本时，默认按歌名和歌手查询 Apple、网易云音乐或 AMLL，并按公开曲目编号获取歌词。专辑和时长只在本机比对。可在右键菜单关闭「允许联网补歌词」。
+- 需要补充歌词或核对版本时，默认按歌名和歌手查询 Apple、网易云音乐或 AMLL，并按公开曲目编号获取歌词。专辑和时长只在本机比对。可在右键菜单关闭「联网补充歌词」。
 - 有字词时间戳时逐字同步。仅有逐行时间时，按句长估算扫色，长音和停顿可能存在偏差。时间可按每首歌单独微调。
 - 本项目不分发歌曲或歌词库。第三方服务、曲库覆盖率及 Apple Music 缓存格式可能变化。
 
@@ -42,10 +55,10 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.2.0-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.3.0-win-x64.zip` 的 SHA-256 为
 
 ```text
-129aece4be383349b7442c8a7274ae83f4ccaf33c244f7828c469ab416f1662c
+d359bb7f30535f356ce7403680dcb50c4b14f4a61edd94b7fa813e85ab9d1f46
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。

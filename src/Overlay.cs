@@ -29,7 +29,7 @@ namespace AirLyrics
         readonly Border toolbar=new Border();
         static readonly Brush Bridge=Caption.Ink("#01000000");
         readonly Grid grid=new Grid();
-        readonly Forms.ContextMenuStrip menu=new Forms.ContextMenuStrip();
+        GlassMenu menu;
         readonly bool preview, ephemeral;
         Forms.NotifyIcon tray;
         Drawing.Icon icon;
@@ -61,15 +61,12 @@ namespace AirLyrics
             lifetime=lifetime??new PlayerLifetime();
             var life=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(850)};
             life.Tick+=(s,e)=>{if(!closing && lifetime.ShouldExit())Close();};
-            menu.Font=new Drawing.Font("Microsoft YaHei UI",9.5f);
-            menu.Opening+=(s,e)=>BuildMenu();
-            menu.Closed+=(s,e)=>{PreviewColor(null);if(!IsMouseOver) leave.Start();};
             SourceInitialized+=(s,e)=>{
                 hwnd=new WindowInteropHelper(this).Handle;
                 SetStyle(hwnd,EXSTYLE,GetStyle(hwnd,EXSTYLE)|ToolWindow);
                 icon=Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
-                tray=new Forms.NotifyIcon { Icon=icon, ContextMenuStrip=menu, Visible=true,Text=T("轻词")+" · "+T("单击显示并解锁，右键设置") };
-                tray.MouseClick+=(o,m)=>{ if(m.Button==Forms.MouseButtons.Left)Restore(); };
+                tray=new Forms.NotifyIcon { Icon=icon, Visible=true,Text=T("轻词")+" · "+T("单击显示并解锁，右键设置") };
+                tray.MouseClick+=(o,m)=>{ if(m.Button==Forms.MouseButtons.Left)Restore();else if(m.Button==Forms.MouseButtons.Right)Dispatcher.BeginInvoke(new Action(OpenMenu)); };
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=DisplayChanged;
             };
             MouseEnter+=(s,e)=> { if(!locked) ShowTools(true); };
@@ -84,7 +81,7 @@ namespace AirLyrics
             MouseRightButtonUp+=(s,e)=>{if(!locked)OpenMenu();};
             MouseWheel+=(s,e)=>{ if(!locked) ResizeText(e.Delta>0?2:-2); };
             leave.Interval=TimeSpan.FromMilliseconds(420);
-            leave.Tick+=(s,e)=>{leave.Stop();if(!dragging&&!IsMouseOver&&!menu.Visible)ShowTools(false);};
+            leave.Tick+=(s,e)=>{leave.Stop();if(!dragging&&!IsMouseOver&&menu?.IsVisible!=true)ShowTools(false);};
             tick.Interval=TimeSpan.FromMilliseconds(33); tick.Tick+=(s,e)=>Draw();
             poll.Interval=TimeSpan.FromMilliseconds(420); poll.Tick+=(s,e)=>Poll();
             Loaded+=(s,e)=>{
@@ -95,7 +92,7 @@ namespace AirLyrics
                 closing=true; life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged;
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
-                menu.Dispose();icon?.Dispose();
+                menu?.Close();icon?.Dispose();
             };
         }
         void DisplayChanged(object s,EventArgs e) => Dispatcher.BeginInvoke(new Action(()=>SizeOverlay(true)));
@@ -252,6 +249,7 @@ namespace AirLyrics
                     tray.Text=tooltip.Length<=63?tooltip:T("轻词")+"  ·  "+currentStatus;
                 }
             }
+            menu?.RefreshStatus(currentStatus);
             bool idle=!previewTheme.HasValue && track==null && (DateTime.UtcNow-idleSince).TotalSeconds>10 && !IsMouseOver;
             caption.Visibility=idle?Visibility.Hidden:Visibility.Visible;
             int interval=track==null?400:(!track.Playing?150:33);

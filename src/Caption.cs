@@ -29,36 +29,23 @@ namespace AirLyrics
             readonly double from, to;
             public bool Sweep { get; private set; }
             public List<Tuple<Word,double,double>> Stops = new List<Tuple<Word,double,double>>();
-            public RunShape(string raw,double font,double room,Line line,double ppd)
+            public RunShape(string raw,double font,double room,Line line,double ppd,double spacing)
             {
-                string text = raw.Replace('\n',' ').Replace('\r',' ').Replace('\t',' ');
-                if(text.Length>280) text=text.Substring(0,char.IsHighSurrogate(text[277])?277:278)+"…";
-                var ft = new FormattedText(text,Culture,FlowDirection.LeftToRight,Face,font,Brushes.White,ppd);
-                double ratio=Math.Min(1,room/Math.Max(1,ft.WidthIncludingTrailingWhitespace));
-                if (ratio < 0.995) {
-                    ft.SetFontSize(Math.Max(13,font*ratio));
-                    ft.MaxTextWidth = Math.Max(20,room);
-                    ft.MaxLineCount = 1;
-                    ft.Trimming=TextTrimming.CharacterEllipsis;
-                }
-                Width=ft.WidthIncludingTrailingWhitespace; Height=ft.Height;
-                Shape=ft.BuildGeometry(new Point(0,0));
-                Shape.Freeze();
+                var layout = new SpacedText(raw,Face,Culture,font,room,ppd,spacing);
+                Width=layout.Width; Height=layout.Height;
+                Shape=layout.Shape;
                 Edge=new Pen(Stroke, Math.Max(2.2,Math.Min(4,font*.095))) { LineJoin=PenLineJoin.Round };
                 Edge.Freeze();
                 if(line == null)return;
                 Sweep=true;
                 from=line.Start;
                 // A trailing instrumental can last until the next LRC stamp. Cap it for short lines.
-                var elements=StringInfo.ParseCombiningCharacters(text);
-                double maxSpan=Math.Max(3,Math.Min(14,elements.Length*.61+1.6));
+                double maxSpan=Math.Max(3,Math.Min(14,layout.ElementCount*.61+1.6));
                 to=Math.Min(line.End,from+maxSpan);
-                if(line.Words.Count==0 || line.Text.Length>text.Length) return;
                 foreach(var w in line.Words) {
-                    if(w.Index<0 || w.Length<=0 || w.Index+w.Length>text.Length) continue;
-                    var area=ft.BuildHighlightGeometry(new Point(0,0),w.Index,w.Length);
-                    if(area == null || area.Bounds.IsEmpty) continue;
-                    Stops.Add(Tuple.Create(w,area.Bounds.Left,area.Bounds.Right));
+                    var bounds=layout.Highlight(w.Index,w.Length);
+                    if(bounds.IsEmpty) continue;
+                    Stops.Add(Tuple.Create(w,bounds.Left,bounds.Right));
                 }
             }
 
@@ -100,22 +87,29 @@ namespace AirLyrics
         RunShape upper,lower;
         string title="",sub="";
         Line active;
-        double progress, speed, area;
+        double progress, speed, area, spacing;
+        internal double TextWidth => upper?.Width ?? 0;
+        internal double HighlightEdge => progress;
         int font,theme;
         bool panel, second, highlighted, sampling;
         public void Set(string text,string below,Line current,double seconds,Preferences prefs,double room,int? previewTheme=null)
         {
             if(!prefs.Second) below="";
             int selected=previewTheme??prefs.Theme;
-            bool change=sampling!=previewTheme.HasValue || title!=text || sub!=below || active!=current || area!=room || font!=prefs.Size ||
+            double gap=double.IsNaN(prefs.Spacing)?2:Math.Max(0,Math.Min(8,prefs.Spacing));
+            bool resize=upper==null || area!=room || font!=prefs.Size || spacing!=gap;
+            bool mainChanged=resize || title!=text || active!=current;
+            bool subChanged=resize || sub!=below;
+            bool change=mainChanged || subChanged || sampling!=previewTheme.HasValue ||
                 theme!=selected || panel!=prefs.Panel || second!=prefs.Second || highlighted!=prefs.Highlight;
             if(change) {
-                title=text; sub=below; active=current;
+                title=text; sub=below; active=current; spacing=gap;
                 font=prefs.Size; theme=selected; sampling=previewTheme.HasValue; area=room; second=prefs.Second;
                 panel=prefs.Panel; highlighted=prefs.Highlight;
                 var ppd=VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                upper=new RunShape(title,font,area-42,current,ppd);
-                lower=below==""?null:new RunShape(below,Math.Max(15,font*.64),area-50,null,ppd);
+                if(mainChanged) upper=new RunShape(title,font,area-42,current,ppd,spacing);
+                double small=Math.Max(15,font*.64);
+                if(subChanged) lower=below==""?null:new RunShape(below,small,area-50,null,ppd,spacing*small/font);
             }
             bool karaoke=!sampling && highlighted && upper.Sweep;
             double next=karaoke?upper.Progress(seconds):-3;

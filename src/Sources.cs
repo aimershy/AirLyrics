@@ -18,6 +18,7 @@ namespace AirLyrics
     {
         public string Locale = "zh-CN";
         public int Size = 34, Theme = 0;
+        public double Spacing = 2;
         public bool LockOnStart = false, Second = true, OnlineEnabled = true, Panel = false, Highlight = true, Translation = true;
         public double? Left, Top;
         public Dictionary<string, double> Adjustments = new Dictionary<string, double>();
@@ -34,6 +35,7 @@ namespace AirLyrics
                 var p = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(FileName));
                 if(p.Adjustments == null || p.LocalFiles == null) return new Preferences();
                 p.Size = Math.Min(60, Math.Max(18, p.Size));
+                p.Spacing = double.IsNaN(p.Spacing) ? 2 : Math.Max(0, Math.Min(8, Math.Round(p.Spacing*2)/2));
                 if (p.Theme < 0 || p.Theme >= Palette.Count) p.Theme = 0;
                 if (Array.IndexOf(Language.Codes,p.Locale)<0) p.Locale="zh-CN";
                 return p;

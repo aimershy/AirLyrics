@@ -79,7 +79,16 @@ namespace AirLyrics
         void OpenMenu()
         {
             if(preview)return;
-            leave.Stop();menu.Show(Forms.Cursor.Position);
+            if(menu?.IsVisible==true) {menu.Close();return;}
+            leave.Stop();
+            var panel=new GlassMenu(this);
+            menu=panel;
+            panel.Closed+=(s,e)=>{
+                if(menu==panel)menu=null;
+                PreviewColor(null);
+                if(!closing && !IsMouseOver)leave.Start();
+            };
+            panel.OpenAt(Forms.Cursor.Position);
         }
         void Import()
         {
@@ -94,70 +103,6 @@ namespace AirLyrics
             }
             prefs.LocalFiles[songKey]=dialog.FileName;Save();
             if(key==songKey)Fetch(true);
-        }
-        void BuildMenu()
-        {
-            while(menu.Items.Count>0) menu.Items[0].Dispose();
-            Forms.ToolStripMenuItem Add(string label,Action click,bool check=false,bool enabled=true) {
-                var item=new Forms.ToolStripMenuItem(T(label).Replace("&","&&")) { Checked=check,Enabled=enabled };
-                if(click!=null)item.Click+=(s,e)=>click();
-                menu.Items.Add(item);return item;
-            }
-            void Split()=>menu.Items.Add(new Forms.ToolStripSeparator());
-            Add(track==null?T("轻词")+"  ·  Apple Music":(result?.Label(prefs.Highlight,prefs.Locale)??T("正在匹配歌词…")),null,false,false);
-            Split();
-            Add(IsVisible?"隐藏桌面歌词":"显示桌面歌词",()=>{ if(IsVisible)Hide();else Restore(); });
-            Add(locked?"解锁并显示歌词":"锁定并允许鼠标穿透",()=>{if(locked)Restore();else SetLocked(true);},locked);
-            Add("回到屏幕底部",()=>{
-                prefs.Left=null;prefs.Top=null;Save();SizeOverlay(false);Restore();
-            });
-            Split();
-            Add("显示第二行",()=>{prefs.Second=!prefs.Second;SizeOverlay(true);SavePosition();Draw();},prefs.Second);
-            Add("第二行优先显示中文翻译",()=>{prefs.Translation=!prefs.Translation;Save();Draw();},prefs.Translation,prefs.Second);
-            Add("逐字高亮",()=>{prefs.Highlight=!prefs.Highlight;Save();Draw();
-                if(prefs.Highlight && prefs.OnlineEnabled && result?.Song!=null && !result.WordSync)Fetch(false);},prefs.Highlight);
-            Add("半透明底色",()=>{prefs.Panel=!prefs.Panel;Save();Draw();},prefs.Panel);
-            var theme=Add(T("歌词颜色")+"  ·  "+Palette.Name(prefs.Theme,prefs.Locale),null);
-            var colors=(Forms.ToolStripDropDownMenu)theme.DropDown;
-            colors.ShowCheckMargin=true;
-            colors.ShowImageMargin=true;
-            colors.Closed+=(s,e)=>PreviewColor(null);
-            for(int i=0;i<Palette.Count;i++){
-                int ix=i;
-                var swatch=Palette.Swatch(i);
-                var choice=new Forms.ToolStripMenuItem(Palette.Name(i,prefs.Locale),swatch){Checked=prefs.Theme==i};
-                choice.Disposed+=(s,e)=>swatch.Dispose();
-                choice.MouseEnter+=(s,e)=>PreviewColor(ix);
-                choice.MouseLeave+=(s,e)=>PreviewColor(null);
-                choice.Click+=(s,e)=>{prefs.Theme=ix;previewTheme=null;Save();Draw();};
-                theme.DropDownItems.Add(choice);
-            }
-            var language=Add("界面语言 / Language",null);
-            for(int i=0;i<AirLyrics.Language.Codes.Length;i++) {
-                string code=AirLyrics.Language.Codes[i];
-                var choice=new Forms.ToolStripMenuItem(AirLyrics.Language.Names[i]){Checked=code==prefs.Locale};
-                choice.Click+=(s,e)=>SwitchLanguage(code);
-                language.DropDownItems.Add(choice);
-            }
-            var font=Add(T("字号")+"  ·  "+prefs.Size,null);
-            foreach(int size in new[]{20,24,28,30,32,34,36,40,44,48,54,60}) {
-                var f=new Forms.ToolStripMenuItem(size.ToString()){Checked=prefs.Size==size};
-                f.Click+=(s,e)=>ResizeText(size-prefs.Size);font.DropDownItems.Add(f);
-            }
-            Split();
-            var delay=Add(OffsetLabel(),null,false,track!=null);
-            delay.DropDownItems.Add(T("提前 0.25 秒"),null,(s,e)=>Offset(.25));
-            delay.DropDownItems.Add(T("延后 0.25 秒"),null,(s,e)=>Offset(-.25));
-            delay.DropDownItems.Add(T("恢复标准时间"),null,(s,e)=>Offset(double.NaN));
-            Add("为本曲导入歌词…",Import,false,track!=null);
-            if(prefs.LocalFiles.ContainsKey(key))Add("取消本曲的文件关联",()=>{prefs.LocalFiles.Remove(key);Save();Fetch(true);});
-            Add("重新匹配歌词",()=>Fetch(true),false,track!=null);
-            Add("允许联网补歌词",()=>{
-                prefs.OnlineEnabled=!prefs.OnlineEnabled;Save();Fetch(true);
-                Flash(T(prefs.OnlineEnabled?"允许联网查询歌名和歌手":"已切换到本机歌词"));
-            },prefs.OnlineEnabled).ToolTipText=T("仅使用歌名和歌手向 Apple、网易云音乐或 AMLL 查询");
-            Split();
-            Add("退出轻词",Close);
         }
     }
 }
