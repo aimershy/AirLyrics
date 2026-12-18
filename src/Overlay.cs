@@ -22,7 +22,7 @@ namespace AirLyrics
         readonly Sources sources=new Sources();
         readonly Playback player=new Playback();
         readonly AppleLoader appleLoader=new AppleLoader();
-        CancellationTokenSource panelRequest;
+        CancellationTokenSource panelRequest,wordRequest;
         readonly PlayClock clock=new PlayClock();
         readonly DispatcherTimer poll=new DispatcherTimer(), tick=new DispatcherTimer(), leave=new DispatcherTimer();
         readonly Preferences prefs;
@@ -135,10 +135,42 @@ namespace AirLyrics
             if(!enabled)panelRequest?.Cancel();
             else if(track!=null && result?.Source!="本地文件" && result?.Source!="Apple Music")Fetch(false);
         }
+        void SetHighlight(bool enabled)
+        {
+            prefs.Highlight=enabled;
+            if(enabled)SupplementWords(false);
+            else wordRequest?.Cancel();
+        }
+        // Run independently of painting and the local Apple cache poll. Only
+        // a new transcript (or an explicit setting change) schedules a lookup.
+        async void SupplementWords(bool refresh)
+        {
+            var current=result;
+            if(ephemeral || closing || lookup==null || track==null || !prefs.OnlineEnabled ||
+                !prefs.Highlight || !Sources.NeedsWords(current))return;
+            var t=track;
+            bool auto=prefs.AutoSync;
+            wordRequest?.Cancel();
+            using var request=CancellationTokenSource.CreateLinkedTokenSource(lookup.Token);
+            wordRequest=request;
+            try {
+                var ct=request.Token;
+                var better=await Task.Run(()=>sources.AddWords(t,current,refresh,ct,auto),ct);
+                if(ct.IsCancellationRequested || closing || current!=result || !t.SameRecording(track) ||
+                    !prefs.OnlineEnabled || !prefs.Highlight || auto!=prefs.AutoSync || better==current)return;
+                result=better;
+                if(current.Source=="Apple Music")lastReference=current.Song;
+                ScheduleCheck();
+                Draw();
+            }
+            catch { /* A provider failure must leave the active lines intact. */ }
+            finally {if(wordRequest==request)wordRequest=null;}
+        }
         void SetAutoSync(bool enabled)
         {
             prefs.AutoSync=enabled;
             clock.Automatic=enabled;
+            if(wordRequest!=null)SupplementWords(false);
             referenceChecks=0;
             if(!loading && track!=null)ScheduleCheck();
         }
@@ -289,14 +321,7 @@ namespace AirLyrics
                 if(token.IsCancellationRequested || closing)return;
                 result=match;
                 Draw();
-                if(network && prefs.Highlight) {
-                    bool auto=prefs.AutoSync;
-                    var better=await Task.Run(()=>sources.AddWords(t,match,refresh,token,auto),token);
-                    if(!token.IsCancellationRequested && !closing) {
-                        result=better;
-                        if(auto && match.Source=="Apple Music" && better.WordSync)lastReference=match.Song;
-                    }
-                }
+                SupplementWords(refresh);
             }
             catch(OperationCanceledException) when (token.IsCancellationRequested) {}
             catch { if(!token.IsCancellationRequested) result=new MatchResult(null,"暂时无法读取歌词，右键重试"); }
@@ -326,7 +351,7 @@ namespace AirLyrics
                     var native=visible??sources.Recheck(t,token);
                     double shift=0,scale=1;
                     var aligned=current;
-                    if(native?.Song!=null && native.Song!=reference) {
+                    if(native?.Song!=null && (current?.Song==null || native.Song!=reference)) {
                         if(auto && current?.Song!=null && current.Source!="Apple Music")
                             aligned=Sources.CalibrateAgainstApple(current,native,out shift,out scale);
                         else aligned=Sources.StableUpgrade(current,native,position,auto);
@@ -342,6 +367,7 @@ namespace AirLyrics
                         transition.Align(media,TotalAdvance,update.shift,update.scale);
                     result=update.aligned;
                     Draw();
+                    if(result.Source=="Apple Music")SupplementWords(false);
                 }
             } catch(OperationCanceledException) when(token.IsCancellationRequested) {}
               catch { /* Keep the working transcript if a local file is still being written. */ }

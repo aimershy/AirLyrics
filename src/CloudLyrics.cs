@@ -79,14 +79,14 @@ namespace AirLyrics
                 deadline.Token.ThrowIfCancellationRequested();
                 foreach (long id in ids)
                 {
-                    if (fallback != null) await Task.Delay(250, deadline.Token).ConfigureAwait(false);
+                    if (id != ids[0]) await Task.Delay(250, deadline.Token).ConfigureAwait(false);
                     string url = "https://music.163.com/api/song/lyric/v1?id=" + id.ToString(Inv) +
                         "&lv=-1&kv=-1&tv=-1&yv=-1&rv=-1";
                     var reply = Parse(await GetAsync(url, deadline.Token).ConfigureAwait(false));
                     string lrc = ConvertLyrics(reply, title, out bool hasWords);
                     deadline.Token.ThrowIfCancellationRequested();
                     if (hasWords) return lrc;
-                    if (lrc == null) break;
+                    if (lrc == null) continue;
                     // Same recording may have only line timing on the first compilation.
                     fallback ??= lrc;
                 }
@@ -156,7 +156,7 @@ namespace AirLyrics
         private static extern int LCMapStringEx(string locale, uint flags, string source, int length,
             StringBuilder destination, int capacity, IntPtr version, IntPtr reserved, IntPtr handle);
 
-        private static string Simplify(string value)
+        internal static string Simplify(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return "";
             value = value.Normalize(NormalizationForm.FormKC).Trim();

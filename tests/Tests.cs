@@ -218,6 +218,10 @@ namespace AirLyrics {
             ClockTests.Run();
             UpgradeTests.Run();
             PanelTests.Run();
+            KrcTests.Run();
+            WordQualityTests.Run();
+            AmllWordsTests.Run();
+            WordTimingTests.Run();
             SpacingTests.Run();
             w.TestMenus();
             w.RenderPalette();

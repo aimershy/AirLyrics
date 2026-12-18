@@ -68,18 +68,21 @@ namespace AirLyrics
         public string Source;
         public readonly int TimedLines;
         public bool WordSync => TimedLines>0;
+        public readonly bool Partial;
+        string Timing=>!WordSync ? "估算扫色" : Partial ? "部分逐字" : "逐字时间";
         public MatchResult(Lyrics song, string source) {
             Song=song; Source=source;
-            TimedLines=song?.Lines.Count(x=>x.Words.Count>0)??0;
+            TimedLines=song?.Lines.Count(WordQuality.HasWords)??0;
+            Partial=WordSync && song.Lines.Any(l=>l.Text.Length>=3 && !WordQuality.HasWords(l));
         }
-        public string Detail => Song == null ? Source : Source + (WordSync ? "  ·  逐字时间" : "  ·  估算扫色");
+        public string Detail => Song == null ? Source : Source+"  ·  "+Timing;
         public string Label(bool highlight,string locale="zh-CN") {
             string src=Language.Text(Source,locale);
-            return Song==null ? src : src+"  ·  "+Language.Text(!highlight ? "高亮已关" : WordSync ? "逐字时间" : "估算扫色",locale);
+            return Song==null ? src : src+"  ·  "+Language.Text(!highlight ? "高亮已关" : Timing,locale);
         }
     }
 
-    internal sealed class Sources
+    internal sealed partial class Sources
     {
         const string Apple = "Apple Music";
         class Entry {
@@ -260,7 +263,7 @@ namespace AirLyrics
         {
             if(e==null || string.IsNullOrEmpty(e.Song.Id))return e;
             return choices.Where(c=>c.Song.Id==e.Song.Id)
-                .OrderByDescending(c=>c.Song.Lines.Count(x=>x.Words.Count>0))
+                .OrderByDescending(c=>c.Song.Lines.Count(WordQuality.HasWords))
                 .ThenByDescending(c=>c.Written).FirstOrDefault()??e;
         }
 
@@ -335,7 +338,7 @@ namespace AirLyrics
                     int start = text.Length;
                     text.Append(key);
                     Rows++;
-                    if(line.Words.Count>0)TimedCharacters+=key.Length;
+                    if(WordQuality.HasWords(line))TimedCharacters+=key.Length;
                     if(line.Translation.Length>0 && !Translations.ContainsKey(key))
                         Translations[key]=line.Translation;
                     Cues.Add((start,line.Words.FirstOrDefault()?.Start ?? line.Start,key));
@@ -471,7 +474,8 @@ namespace AirLyrics
             if(!TryAlignment(native,current,out var apple,out var online,out double offset,out double drift))
                 return current;
             shift=offset; scale=1+drift;
-            if(!current.WordSync && native.WordSync)
+            if(!current.WordSync || (native.WordSync && !native.Partial &&
+                !string.IsNullOrEmpty(native.Song.Id) && native.Song.Id==current.Song.Id))
                 return AlignedCopy(native,online,0,1);
             if(shift==0 && drift==0)return current;
             // Preserve the network transcript's word coverage even when the native
@@ -502,28 +506,6 @@ namespace AirLyrics
         internal static MatchResult MergeWords(MatchResult original,Lyrics timed) =>
             original?.Song==null || timed==null ? original :
                 StableUpgrade(original,new MatchResult(timed,"网易云音乐"));
-
-        public async Task<MatchResult> AddWords(Track track,MatchResult current,bool refresh,CancellationToken token,bool fitDrift=true)
-        {
-            if(current?.Song==null || current.WordSync || current.Source=="本地文件" || current.Source=="网易云音乐")
-                return current;
-            string key=CacheKey(track);
-            MatchResult cached=null;
-            if(!refresh && track.Duration>0) lock(gate) known.TryGetValue(key,out cached);
-            if(cached?.WordSync==true)return StableUpgrade(current,cached,double.PositiveInfinity,fitDrift);
-            try {
-                var extra=await CloudLyrics.FindWordsAsync(track.Title,track.Artist,track.Album,track.Duration,token);
-                token.ThrowIfCancellationRequested();
-                var raw=new MatchResult(Lyrics.ParseLrc(extra),"网易云音乐");
-                var better=StableUpgrade(current,raw,double.PositiveInfinity,fitDrift);
-                if(better!=current && track.Duration>0) lock(gate) {
-                    if(known.Count>=60)known.Clear();
-                    known[key]=raw; // A correction belongs to this comparison, never to the cache.
-                }
-                return better;
-            }
-            catch { token.ThrowIfCancellationRequested();return current; }
-        }
 
         // UIA row names may contain time labels. Confirm several independent
         // phrases in the existing cache, without relying on translated titles.

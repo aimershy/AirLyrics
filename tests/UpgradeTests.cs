@@ -242,7 +242,7 @@ namespace AirLyrics
                 "[00:15]<00:15>林中<00:16>\n[00:16]<00:16>小路<00:17>\n" +
                 "[00:19]<00:19>山谷<00:20>\n[00:20]<00:20>晴朗<00:21>");
             var more = Sources.StableUpgrade(current, split);
-            Check(more.TimedLines == 6 && Near(more.Song.Lines[3].Start, 15), "one line split across cues");
+            Check(more.Song.Lines.Count == 6 && more.TimedLines == 1 && Near(more.Song.Lines[3].Start, 15), "one line split across cues");
             var joined = Sources.StableUpgrade(Sample(apple,
                 "[00:10]晨风\n[00:11]经过\n[00:14]林中\n[00:15]小路\n[00:18]山谷\n[00:19]晴朗"), candidate);
             Check(joined.WordSync && Near(joined.Song.Lines[2].Start, 18), "line starts match internal words");

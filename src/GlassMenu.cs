@@ -72,10 +72,7 @@ namespace AirLyrics
                     p.Left=host.Left;p.Top=host.Top;
                 }));
                 Rule(display);display.Children.Add(translated);Rule(display);
-                display.Children.Add(Toggle("words",Glow,T("逐字高亮"),()=>p.Highlight,v=>{
-                    p.Highlight=v;
-                    if(v && p.OnlineEnabled && host.result?.Song!=null && !host.result.WordSync)host.Fetch(false);
-                }));
+                display.Children.Add(Toggle("words",Glow,T("逐字高亮"),()=>p.Highlight,host.SetHighlight));
                 Rule(display);display.Children.Add(Toggle("panel",Contrast,T("半透明底色"),()=>p.Panel,v=>p.Panel=v));
 
                 var extra=Group();
@@ -116,7 +113,7 @@ namespace AirLyrics
                     p.OnlineEnabled=v;host.Fetch(true);
                     host.Flash(T(v?"允许联网查询歌名和歌手":"已切换到本机歌词"));
                 });
-                web.ToolTip=T("仅使用歌名和歌手向 Apple、网易云音乐或 AMLL 查询");
+                web.ToolTip=T("仅使用歌名和歌手向 Apple、酷狗音乐、网易云音乐或 AMLL 查询");
                 extra.Children.Add(web);
                 if(p.LocalFiles.ContainsKey(host.key)){
                     Rule(extra);
