@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+
+namespace AirLyrics
+{
+    // Keys are the default interface strings. Lyrics, artist names and file paths never go through this table.
+    internal static class Language
+    {
+        public static readonly string[] Codes={"zh-CN","zh-TW","en-US","ja-JP"};
+        public static readonly string[] Names={"简体中文","繁體中文","English","日本語"};
+        static readonly Dictionary<string,string[]> Strings = new Dictionary<string,string[]> {
+            ["轻词"]=new[]{"輕詞","AirLyrics","AirLyrics"},
+            ["桌面歌词"]=new[]{"桌面歌詞","Desktop lyrics","デスクトップ歌詞"},
+            ["在 Apple Music 播放一首歌"]=new[]{"在 Apple Music 播放一首歌","Play a song in Apple Music","Apple Music で曲を再生してください"},
+            ["缩小字号"]=new[]{"縮小字級","Smaller text","文字を小さく"},
+            ["放大字号"]=new[]{"放大字級","Larger text","文字を大きく"},
+            ["歌词延后 0.25 秒"]=new[]{"歌詞延後 0.25 秒","Show lyrics 0.25 s later","歌詞を 0.25 秒遅らせる"},
+            ["歌词提前 0.25 秒"]=new[]{"歌詞提前 0.25 秒","Show lyrics 0.25 s earlier","歌詞を 0.25 秒早める"},
+            ["锁定并穿透，单击托盘图标解锁"]=new[]{"鎖定並穿透，按一下系統匣圖示解鎖","Lock and click through. Click the tray icon to unlock.","クリックを透過します。トレイのアイコンで解除できます"},
+            ["歌词设置"]=new[]{"歌詞設定","Lyric settings","歌詞設定"},
+            ["隐藏到系统托盘"]=new[]{"隱藏至系統匣","Hide to tray","トレイに隠す"},
+            ["退出轻词"]=new[]{"結束輕詞","Quit AirLyrics","AirLyrics を終了"},
+            ["隐藏桌面歌词"]=new[]{"隱藏桌面歌詞","Hide lyrics","歌詞を非表示"},
+            ["显示桌面歌词"]=new[]{"顯示桌面歌詞","Show lyrics","歌詞を表示"},
+            ["解锁并显示歌词"]=new[]{"解鎖並顯示歌詞","Unlock and show lyrics","ロックを解除して表示"},
+            ["锁定并允许鼠标穿透"]=new[]{"鎖定並允許滑鼠穿透","Lock and click through","ロックしてクリックを透過"},
+            ["回到屏幕底部"]=new[]{"移回螢幕底部","Move to bottom of screen","画面下部に戻す"},
+            ["显示第二行"]=new[]{"顯示第二行","Show second line","2 行目を表示"},
+            ["第二行优先显示中文翻译"]=new[]{"第二行優先顯示中文翻譯","Prefer Chinese translation on line 2","2 行目は中国語訳を優先"},
+            ["逐字高亮"]=new[]{"逐字醒目顯示","Highlight words as sung","歌に合わせて文字を強調"},
+            ["半透明底色"]=new[]{"半透明背景","Translucent background","半透明の背景"},
+            ["歌词颜色"]=new[]{"歌詞顏色","Lyric color","歌詞の色"},
+            ["字号"]=new[]{"字級","Font size","文字サイズ"},
+            ["界面语言 / Language"]=new[]{"介面語言 / Language","Language","表示言語 / Language"},
+            ["时间校准  ·  标准"]=new[]{"時間校準  ·  標準","Timing  ·  Default","タイミング  ·  標準"},
+            ["歌词提前 {0} 秒"]=new[]{"歌詞提前 {0} 秒","Lyrics {0} s earlier","歌詞を {0} 秒早く"},
+            ["歌词延后 {0} 秒"]=new[]{"歌詞延後 {0} 秒","Lyrics {0} s later","歌詞を {0} 秒遅く"},
+            ["提前 0.25 秒"]=new[]{"提前 0.25 秒","0.25 s earlier","0.25 秒早く"},
+            ["延后 0.25 秒"]=new[]{"延後 0.25 秒","0.25 s later","0.25 秒遅く"},
+            ["恢复标准时间"]=new[]{"還原標準時間","Reset timing","標準に戻す"},
+            ["为本曲导入歌词…"]=new[]{"為這首歌匯入歌詞…","Import lyrics for this song…","この曲の歌詞を読み込む…"},
+            ["为《{0}》选择同步歌词"]=new[]{"為《{0}》選擇同步歌詞","Select synced lyrics for “{0}”","「{0}」の同期歌詞を選択"},
+            ["同步歌词"]=new[]{"同步歌詞","Synced lyrics","同期歌詞"},
+            ["文件中没有读到有效的时间戳。请选择 LRC 或 TTML 同步歌词。"]=new[]{"檔案中沒有有效的時間戳記。請選擇 LRC 或 TTML 同步歌詞。","No valid timestamps found. Choose a synced LRC or TTML file.","有効なタイムスタンプがありません。同期済みの LRC または TTML を選択してください。"},
+            ["取消本曲的文件关联"]=new[]{"移除這首歌的檔案連結","Unlink this lyric file","歌詞ファイルの関連付けを解除"},
+            ["重新匹配歌词"]=new[]{"重新比對歌詞","Find lyrics again","歌詞を再検索"},
+            ["允许联网补歌词"]=new[]{"允許連網補齊歌詞","Look up missing lyrics online","不足した歌詞をオンラインで検索"},
+            ["仅使用歌名和歌手向 Apple、网易云音乐或 AMLL 查询"]=new[]{"僅以歌名和歌手向 Apple、網易雲音樂或 AMLL 查詢","Search Apple, NetEase Music or AMLL by title and artist only.","曲名とアーティスト名のみを使い Apple、NetEase Music、AMLL で検索します"},
+            ["允许联网查询歌名和歌手"]=new[]{"允許連網查詢歌名和歌手","Online search by title and artist is on","曲名とアーティスト名で検索します"},
+            ["已切换到本机歌词"]=new[]{"已切換至本機歌詞","Using local lyrics only","端末内の歌詞のみ使用します"},
+            ["本地文件"]=new[]{"本機檔案","Local file","ローカルファイル"},
+            ["网易云音乐"]=new[]{"網易雲音樂","NetEase Music","NetEase Music"},
+            ["逐字时间"]=new[]{"逐字時間","Word timing","単語ごとに同期"},
+            ["估算扫色"]=new[]{"估算進度","Estimated timing","推定タイミング"},
+            ["高亮已关"]=new[]{"醒目顯示已關閉","Highlighting off","強調表示オフ"},
+            ["请在 Apple Music 打开歌词，或右键导入 LRC"]=new[]{"請在 Apple Music 開啟歌詞，或按右鍵匯入 LRC","Open lyrics in Apple Music or right-click to import an LRC file","Apple Music で歌詞を開くか、右クリックで LRC を読み込んでください"},
+            ["联网失败，右键重试或导入 LRC"]=new[]{"連線失敗，按右鍵重試或匯入 LRC","Offline. Right-click to retry or import an LRC file","接続できません。右クリックで再試行または LRC を読み込んでください"},
+            ["暂无同步歌词，可打开苹果音乐歌词或右键导入 LRC"]=new[]{"尚無同步歌詞，可開啟 Apple Music 歌詞或按右鍵匯入 LRC","No synced lyrics. Open Apple Music lyrics or right-click to import an LRC file","同期歌詞がありません。Apple Music で歌詞を開くか、右クリックで LRC を読み込んでください"},
+            ["暂时无法读取歌词，右键重试"]=new[]{"暫時無法讀取歌詞，按右鍵重試","Couldn’t load lyrics. Right-click to retry","歌詞を取得できません。右クリックで再試行してください"},
+            ["设置未能保存"]=new[]{"無法儲存設定","Couldn’t save settings","設定を保存できませんでした"},
+            ["已锁定  ·  单击托盘图标或重开快捷方式解锁"]=new[]{"已鎖定  ·  按一下系統匣圖示或重開捷徑解鎖","Locked  ·  Click the tray icon or reopen the shortcut to unlock","ロック中  ·  トレイのアイコンかショートカットで解除"},
+            ["单击显示并解锁，右键设置"]=new[]{"按一下顯示並解鎖，按右鍵設定","Click to unlock · Right-click for menu","クリックで解除、右クリックで設定"},
+            ["等待播放"]=new[]{"等待播放","Ready","再生待ち"},
+            ["正在匹配"]=new[]{"正在比對","Searching","検索中"},
+            ["正在匹配歌词…"]=new[]{"正在比對歌詞…","Finding lyrics…","歌詞を検索中…"},
+            ["暂无同步歌词"]=new[]{"尚無同步歌詞","No synced lyrics","同期歌詞なし"},
+            ["已暂停"]=new[]{"已暫停","Paused","一時停止"}
+        };
+        public static string Text(string key,string code)
+        {
+            int col=Array.IndexOf(Codes,code);
+            return col>0 && key!=null && Strings.TryGetValue(key,out var row)?row[col-1]:key;
+        }
+    }
+}

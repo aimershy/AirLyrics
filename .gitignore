@@ -1,0 +1,16 @@
+/build/
+/AirLyrics.exe
+*.pdb
+*.obj
+*.bak
+*.tmp
+*.lnk
+*.user
+*.suo
+.vs/
+.vscode/
+settings.json
+*.lrc
+*.ttml
+Thumbs.db
+Desktop.ini
