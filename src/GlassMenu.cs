@@ -22,6 +22,7 @@ namespace AirLyrics
             const string Translate="M2 5 H14 M8 2 V5 M12 5 Q10 14 3 17 M5 9 Q7 13 11 15 M12 21 L17 9 22 21 M14 17 H20";
             const string Glow="M10 3 C11 10 12 11 19 12 C12 13 11 14 10 21 C9 14 8 13 1 12 C8 11 9 10 10 3Z M19 2 V8 M16 5 H22";
             const string Contrast="M21 12 A9 9 0 0 1 3 12 A9 9 0 0 1 21 12 M12 3 V21 M15 4 V20 M18 6 V18";
+            const string Sync="M21 4 V10 H15 M21 10 A9.3 9.3 0 0 0 4 7 M3 20 V14 H9 M3 14 A9.3 9.3 0 0 0 20 17";
             const string Time="M21 12 A9 9 0 0 1 3 12 A9 9 0 0 1 21 12 M12 6.5 V12 L16 14.5";
             const string World="M21.5 12 A9.5 9.5 0 0 1 2.5 12 A9.5 9.5 0 0 1 21.5 12 M12 2.5 C6 6 6 18 12 21.5 C18 18 18 6 12 2.5 M3 12 H21";
             const string Cloud="M6.5 19 C0 19 0 10 6 10 C7 1 19 3 19 11 C24 11 24 19 18.5 19 Z";
@@ -77,6 +78,10 @@ namespace AirLyrics
                 Rule(display);display.Children.Add(Toggle("panel",Contrast,T("半透明底色"),()=>p.Panel,v=>p.Panel=v));
 
                 var extra=Group();
+                var autoSync=Toggle("auto-sync",Sync,T("自动校准"),()=>p.AutoSync,v=>host.SetAutoSync(v));
+                autoSync.ToolTip=T("切歌时自动对齐，播放中持续纠偏。手动校准仍生效。");
+                extra.Children.Add(autoSync);
+                Rule(extra);
                 delay=Text(host.TimeLabel(p.GlobalAdvance),12,fg,true);
                 trim=Text(host.TimeLabel(host.adjustment),12,fg,true);
                 void OffsetBy(double delta,bool single=false) {

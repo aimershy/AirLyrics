@@ -35,6 +35,11 @@ namespace AirLyrics
             ["默认字体"]=new[]{"預設字型","Default font","標準フォント"},
             ["搜索本机字体"]=new[]{"搜尋電腦上的字型","Search installed fonts","フォントを検索"},
             ["未找到匹配的字体"]=new[]{"找不到相符的字型","No fonts found","該当するフォントがありません"},
+            ["自动校准"]=new[]{"自動校準","Auto-sync","自動同期"},
+            ["切歌时自动对齐，播放中持续纠偏。手动校准仍生效。"]=new[]{
+                "切換歌曲時自動對齊，播放中持續修正時間差。手動校準仍有效。",
+                "Syncs each new song and corrects drift during playback.\nManual offsets still apply.",
+                "曲が変わると自動で同期し、再生中のずれも補正します。\n手動調整も有効です。"},
             ["全局校准"]=new[]{"全域校準","All songs","すべての曲"},
             ["本曲微调"]=new[]{"本曲微調","This song","この曲のみ"},
             ["所有歌曲提前 0.25 秒"]=new[]{"所有歌曲提前 0.25 秒","All songs 0.25 s earlier","全曲を 0.25 秒早く"},

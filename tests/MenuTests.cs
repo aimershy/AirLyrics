@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -33,12 +34,23 @@ namespace AirLyrics
                     var widget=All(Surface).OfType<Press>().Single(b=>(string)b.Tag==id);
                     widget.RaiseEvent(new RoutedEventArgs(Press.ClickEvent));
                 }
+                var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
+                if(!p.AutoSync || !serializer.Deserialize<Preferences>("{}").AutoSync)
+                    throw new Exception("automatic sync must default on with new and legacy settings");
+                var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
+                var syncTips=new HashSet<string>();
                 int k=0;
                 foreach(string code in AirLyrics.Language.Codes){
                     Click("language");Click("locale"+k);
                     if(p.Locale!=code || (string)host.buttons[0].ToolTip!=T("缩小字号"))throw new Exception("language");
                     Layout();
                     if(!All(Surface).OfType<TextBlock>().Any(m=>m.Text==T("显示第二行")))throw new Exception("menu");
+                    var sync=All(Surface).OfType<Press>().Single(b=>(string)b.Tag=="auto-sync");
+                    if(!sync.IsEnabled || AutomationProperties.GetItemStatus(sync)!="1" ||
+                        AutomationProperties.GetName(sync)!=syncTitles[k] ||
+                        !All(sync).OfType<TextBlock>().Any(b=>b.Text==syncTitles[k]) ||
+                        !(sync.ToolTip is string tip) || string.IsNullOrWhiteSpace(tip) || !syncTips.Add(tip))
+                        throw new Exception("automatic sync localization or initial state "+code);
                     for(int i=0;i<Palette.Count;i++){
                         int before=p.Theme;
                         host.PreviewColor(i);
@@ -74,13 +86,23 @@ namespace AirLyrics
                     if(host.TotalAdvance!=.25)throw new Exception("global after skip");
                     host.LoadAdjustment(host.track);
                     if(host.TotalAdvance!=.2)throw new Exception("specific trim restored");
+                    // Choosing a font rebuilds the menu, including all of its switch controls.
+                    sync=All(Surface).OfType<Press>().Single(b=>(string)b.Tag=="auto-sync");
+                    Flush();
+                    Click("auto-sync");
+                    if(p.AutoSync || !dirty || AutomationProperties.GetItemStatus(sync)!="0" || host.TotalAdvance!=.2)
+                        throw new Exception("disable auto-sync without losing manual offsets");
+                    if(serializer.Deserialize<Preferences>(serializer.Serialize(p)).AutoSync)
+                        throw new Exception("disabled auto-sync not retained");
+                    Click("auto-sync");
+                    if(!p.AutoSync || AutomationProperties.GetItemStatus(sync)!="1" || host.TotalAdvance!=.2)
+                        throw new Exception("enable auto-sync with manual offsets");
                     Click("spacing-up"); if(p.Spacing!=2.5)throw new Exception("step");
                     Click("spacing-down");if(p.Spacing!=2)throw new Exception("spacing down");
                     var range=All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="spacing");
                     range.Value=7.5;
-                    var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
                     var restored=serializer.Deserialize<Preferences>(serializer.Serialize(p));
-                    if(restored.Theme!=9 || restored.Locale!=code || restored.Spacing!=7.5)throw new Exception("saved preferences");
+                    if(!restored.AutoSync || restored.Theme!=9 || restored.Locale!=code || restored.Spacing!=7.5)throw new Exception("saved preferences");
                     if(restored.FontName!="Consolas" || restored.LineGap!=48 || restored.GlobalAdvance!=.25 ||
                         restored.Adjustments[host.key]!=-.05)throw new Exception("calibration and type settings");
                     Click("time-reset");
@@ -90,10 +112,15 @@ namespace AirLyrics
                     Click("line-gap-reset");if(p.LineGap!=8)throw new Exception("line gap reset");
                     Click("font");Click("font-default");if(p.FontName!="")throw new Exception("font reset");
                     Click("spacing-reset");if(p.Spacing!=2)throw new Exception("reset");
-                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, calibration across tracks, reset and saved preferences");
+                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, auto-sync, calibration across tracks, reset and saved preferences");
                     k++;
                 }
                 Flush();
+                Surface.Measure(new Size(Width,440));
+                Surface.Arrange(new Rect(0,0,Width,440));
+                Surface.UpdateLayout();
+                if(scroll.ScrollableHeight<=0 || scroll.ComputedVerticalScrollBarVisibility!=Visibility.Visible)
+                    throw new Exception("small-screen settings must scroll");
             }
             internal void RenderMenu(string name)
             {

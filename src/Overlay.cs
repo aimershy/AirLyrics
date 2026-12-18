@@ -43,10 +43,14 @@ namespace AirLyrics
         Track track;
         MatchResult result;
         double adjustment;
+        readonly LyricTransition transition=new LyricTransition();
+        Lyrics lastReference;
+        int referenceChecks;
         internal Overlay(bool testing=false,bool automatic=false,PlayerLifetime lifetime=null)
         {
             preview=testing; ephemeral=testing || lifetime!=null;
             prefs=ephemeral?new Preferences():Preferences.Load();
+            clock.Automatic=prefs.AutoSync;
             Title=AppTitle;
             WindowStyle=WindowStyle.None; ResizeMode=ResizeMode.NoResize; AllowsTransparency=true;
             Background=null; ShowInTaskbar=false; ShowActivated=false; Topmost=true;
@@ -122,6 +126,29 @@ namespace AirLyrics
             prefs.Size=Math.Min(60,Math.Max(18,prefs.Size+amount));
             SizeOverlay(true);SavePosition();Flash(T("字号")+"  "+prefs.Size);
         }
+        void SetAutoSync(bool enabled)
+        {
+            prefs.AutoSync=enabled;
+            clock.Automatic=enabled;
+            referenceChecks=0;
+            if(!loading && track!=null)ScheduleCheck();
+        }
+        void ScheduleCheck()
+        {
+            bool words=result?.WordSync==true;
+            bool watchSource=prefs.AutoSync && result?.Source!="Apple Music";
+            if(result?.Source=="本地文件" || (words && !watchSource)) {
+                nextCheck=DateTime.MaxValue;
+                return;
+            }
+            // Delayed Apple cache writes are common after a skip. Back off once
+            // external word timing is already available. This never uses the network.
+            int delay=7;
+            if(words && lastReference!=null)delay=60;
+            else if(referenceChecks==0)delay=2;
+            else if(words)delay=Math.Min(60,6<<Math.Min(4,referenceChecks-1));
+            nextCheck=DateTime.UtcNow.AddSeconds(delay);
+        }
         double TotalAdvance=>Math.Round(prefs.GlobalAdvance+adjustment,2);
         void LoadAdjustment(Track t) {
             key=Preferences.Hash(t.Key);
@@ -181,13 +208,20 @@ namespace AirLyrics
                 if(t==null) {
                     if(++misses>=3 && track!=null) {
                         idleSince=DateTime.UtcNow;lookup?.Cancel();track=null;key="";result=null;adjustment=0;
+                        clock.Reset();transition.Reset();lastReference=null;
                         nextCheck=DateTime.MaxValue;Draw();
                     }
                     return;
                 }
                 misses=0;
-                bool changed=track==null || t.Key!=track.Key || Math.Abs(t.Duration-track.Duration)>1.5;
-                clock.Sync(t);
+                bool changed=!t.SameRecording(track);
+                // Metadata sometimes advances before the timeline. Don't assign
+                // the previous song's final packet to the incoming recording.
+                if(changed && track!=null && t.Playing && t.Position>1 && t.Position==track.Position &&
+                    t.Updated==track.Updated && (DateTimeOffset.UtcNow-t.Updated).TotalSeconds<1.6)return;
+                if(!changed && track.Playing && t.Playing && t.Updated<track.Updated)return;
+                if(!changed && t.Duration<=0)t.Duration=track.Duration;
+                if(clock.Sync(t))transition.Reset();
                 track=t;
                 if(changed) {
                     timingUntil=DateTime.MinValue;
@@ -205,19 +239,30 @@ namespace AirLyrics
             var t=track;
             if(t==null)return;
             result=null;loading=true;nextCheck=DateTime.MaxValue;
+            transition.Reset();lastReference=null;referenceChecks=0;
             bool network=prefs.OnlineEnabled;
             prefs.LocalFiles.TryGetValue(key,out var local);
             Draw();
             try {
                 // Debounce track skips before sending any request.
                 await Task.Delay(320,token);
+                // A provisional zero duration can be filled in by the next poll.
+                // Use the final metadata once instead of doing two lookups.
+                for(int i=0;i<8 && track?.Duration<=0;i++)await Task.Delay(150,token);
+                token.ThrowIfCancellationRequested();
+                if(track==null || closing)return;
+                t=track;
                 var match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
                 if(token.IsCancellationRequested || closing)return;
                 result=match;
                 Draw();
                 if(network && prefs.Highlight) {
-                    var better=await Task.Run(()=>sources.AddWords(t,match,refresh,token),token);
-                    if(!token.IsCancellationRequested && !closing)result=better;
+                    bool auto=prefs.AutoSync;
+                    var better=await Task.Run(()=>sources.AddWords(t,match,refresh,token,auto),token);
+                    if(!token.IsCancellationRequested && !closing) {
+                        result=better;
+                        if(auto && match.Source=="Apple Music" && better.WordSync)lastReference=match.Song;
+                    }
                 }
             }
             catch(OperationCanceledException) when (token.IsCancellationRequested) {}
@@ -225,7 +270,7 @@ namespace AirLyrics
             finally {
                 if(!token.IsCancellationRequested && !closing) {
                     loading=false;
-                    if(result?.Source!="本地文件" && result?.WordSync!=true)nextCheck=DateTime.UtcNow.AddSeconds(4);
+                    ScheduleCheck();
                     Draw();
                 }
             }
@@ -234,18 +279,43 @@ namespace AirLyrics
         {
             if(lookup==null || track==null)return;
             var t=track;var token=lookup.Token;
-            nextCheck=DateTime.UtcNow.AddSeconds(7);
+            nextCheck=DateTime.MaxValue;
             checking=true;
+            var current=result;
+            var reference=lastReference;
+            bool auto=prefs.AutoSync;
+            double position=clock.Seconds+TotalAdvance;
             try {
-                var current=result;
-                double position=clock.Seconds+TotalAdvance;
-                var aligned=await Task.Run(()=>Sources.StableUpgrade(current,sources.Recheck(t,token),position),token);
-                if(!token.IsCancellationRequested && !closing && current==result && aligned!=result) {
-                    result=aligned;
-                    if(result.WordSync)nextCheck=DateTime.MaxValue;
+                var update=await Task.Run(()=>{
+                    var native=sources.Recheck(t,token);
+                    double shift=0,scale=1;
+                    var aligned=current;
+                    if(native?.Song!=null && native.Song!=reference) {
+                        if(auto && current?.Song!=null && current.Source!="Apple Music")
+                            aligned=Sources.CalibrateAgainstApple(current,native,out shift,out scale);
+                        else aligned=Sources.StableUpgrade(current,native,position,auto);
+                    }
+                    return (native,aligned,shift,scale);
+                },token);
+                if(token.IsCancellationRequested || closing || current!=result || auto!=prefs.AutoSync)return;
+                if(auto && update.native!=null)lastReference=update.native.Song;
+                if(update.aligned!=current) {
+                    double media=clock.Seconds;
+                    var frame=Frame.Pick(t,current,media+TotalAdvance,prefs.Translation,prefs.Locale);
+                    if(frame.Active!=null)
+                        transition.Align(media,TotalAdvance,update.shift,update.scale);
+                    result=update.aligned;
                     Draw();
                 }
-            } catch {} finally {checking=false;}
+            } catch(OperationCanceledException) when(token.IsCancellationRequested) {}
+              catch { /* Keep the working transcript if a local file is still being written. */ }
+            finally {
+                checking=false;
+                if(!token.IsCancellationRequested && !closing) {
+                    referenceChecks++;
+                    ScheduleCheck();
+                }
+            }
         }
 
         void Draw()
@@ -266,7 +336,7 @@ namespace AirLyrics
             int interval=track==null?400:(!track.Playing?150:33);
             if(!preview && tick.Interval.TotalMilliseconds!=interval)tick.Interval=TimeSpan.FromMilliseconds(interval);
             if(idle)return;
-            double time=track==null?0:clock.Seconds+TotalAdvance;
+            double time=track==null?0:transition.Read(clock.Seconds,TotalAdvance);
             var frame=Frame.Pick(track,result,time,prefs.Translation,prefs.Locale);
             if(DateTime.UtcNow < noticeUntil) {
                 if(prefs.Second)frame.Below=notice;
