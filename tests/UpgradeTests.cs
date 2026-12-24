@@ -46,8 +46,8 @@ namespace AirLyrics
                 source.RememberApple(track,new MatchResult(new Lyrics { Id="9876", Duration=123 },"Apple Music"));
                 Check(!File.Exists(links), "reject unverified ID, nonnumeric ID and foreign source");
                 var cues=new[]{"00:05 合成测试片段","合成第二句","合成第三句"};
-                Check(source.MatchPanel(track,cues,token)?.Song.Id==id,"confirm three panel phrases");
-                Check(source.MatchPanel(track,new[]{"合成测试片段","错误的一句","合成第三句"},token)==null,
+                Check(source.MatchTranscript(track,cues,token)?.Song.Id==id,"confirm three transcript phrases");
+                Check(source.MatchTranscript(track,new[]{"合成测试片段","错误的一句","合成第三句"},token)==null,
                     "two fragments are insufficient");
                 source.RememberApple(track,match);
                 string raw=File.ReadAllText(links);
@@ -56,7 +56,7 @@ namespace AirLyrics
                     raw==serializer.Serialize(pairs), "only a recording hash and an Apple ID are stored");
                 File.SetLastWriteTimeUtc(first,DateTime.UtcNow.AddDays(-1));
                 Write(other,"8123456789",123);
-                Check(source.MatchPanel(track,cues,token)==null,"ambiguous panel content must not be linked");
+                Check(source.MatchTranscript(track,cues,token)==null,"ambiguous transcript content must not be linked");
                 // Restrict the ordinary scan to one file, leaving the trusted ID outside it.
                 var replay=new Sources(cache,links,recentLimit:1);
                 Check(replay.Recheck(track,token)?.Song?.Id==id, "verified track wins over a new same-length song");
@@ -82,9 +82,9 @@ namespace AirLyrics
             }
         }
 
-        internal static void TestPanelDurations()
+        internal static void TestTranscriptDurations()
         {
-            string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"panel-test-"+Guid.NewGuid().ToString("N"));
+            string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"transcript-test-"+Guid.NewGuid().ToString("N"));
             string cache=Path.Combine(root,"cache");
             string links=Path.Combine(root,"apple-ids.json");
             string first=Path.Combine(cache,"syllable-lyrics-main.json");
@@ -95,7 +95,7 @@ namespace AirLyrics
             var token=CancellationToken.None;
             var original=new[] { "窗边风铃轻轻响","远山云雾渐渐散","纸船穿过小石桥",
                 "一排红灯照街角","蓝色雨伞留在车站","归鸟落在树枝上" };
-            var panel=new[] { "窗邊風鈴輕輕響","远山云雾渐渐散","紙船穿過小石橋",
+            var transcript=new[] { "窗邊風鈴輕輕響","远山云雾渐渐散","紙船穿過小石橋",
                 "一排紅燈照街角","蓝色雨伞留在车站","歸鳥落在樹枝上" };
             var different=new[] { "海岛升起白风帆","木门上有一只猫","背包里藏着地图",
                 "穿过长长的隧道","停下脚步数星星","雪花铺满停车场" };
@@ -114,17 +114,17 @@ namespace AirLyrics
                 Write(first,id,"224.36",original);
                 var source=new Sources(cache,links);
                 Check(source.Recheck(track,token)==null, "fresh file alone cannot bridge a 6.64 second gap");
-                Check(source.MatchPanel(track,new[] {panel[0],panel[1]},token)==null,
-                    "two visible phrases do not establish a longer outro");
-                Check(source.MatchPanel(track,new[] {panel[0],panel[1],panel[0],panel[1],panel[0],panel[1]},token)==null,
+                Check(source.MatchTranscript(track,new[] {transcript[0],transcript[1]},token)==null,
+                    "two distinct phrases do not establish a longer outro");
+                Check(source.MatchTranscript(track,new[] {transcript[0],transcript[1],transcript[0],transcript[1],transcript[0],transcript[1]},token)==null,
                     "repeated cues do not increase confidence");
-                Check(source.MatchPanel(track,new[] {different[0],different[1],different[2],panel[3],panel[4],panel[5]},token)==null,
+                Check(source.MatchTranscript(track,new[] {different[0],different[1],different[2],transcript[3],transcript[4],transcript[5]},token)==null,
                     "transient mixture of old and new lyrics is inconclusive");
                 Write(other,alternate,"224.36",original);
-                Check(source.MatchPanel(track,panel,token)==null, "same text across two recordings is ambiguous");
+                Check(source.MatchTranscript(track,transcript,token)==null, "same text across two recordings is ambiguous");
                 File.Delete(other);
-                Check(source.MatchPanel(track,panel,token,id)==null, "do not accept the previous recording during a skip");
-                var match=source.MatchPanel(track,panel,token);
+                Check(source.MatchTranscript(track,transcript,token,id)==null, "do not accept the previous recording during a skip");
+                var match=source.MatchTranscript(track,transcript,token);
                 Check(match?.Song?.Id==id && match.Song.Lines.Count==6 && !File.Exists(links),
                     "six distinctive Chinese cues identify a shorter TTML for an English title");
                 source.RememberApple(track,match);
@@ -138,7 +138,7 @@ namespace AirLyrics
                 Write(first,alternate,"224.36",original);
                 Check(replay.Recheck(track,token)==null, "another recording cannot inherit a trusted file path");
                 Write(first,id,"260",original);
-                Check(replay.Recheck(track,token)==null && replay.MatchPanel(track,panel,token)==null,
+                Check(replay.Recheck(track,token)==null && replay.MatchTranscript(track,transcript,token)==null,
                     "a much longer TTML is invalid even with matching ID and text");
             }
             finally {
@@ -148,7 +148,7 @@ namespace AirLyrics
                 if(Directory.Exists(cache))Directory.Delete(cache);
                 if(Directory.Exists(root))Directory.Delete(root);
             }
-            Console.WriteLine("PASS verified panel matches with shorter lyric duration and ambiguous recordings");
+            Console.WriteLine("PASS verified transcript matches with shorter lyric duration and ambiguous recordings");
         }
 
         // Ten synthetic phrases across nearly four minutes. A single deliberately
@@ -281,7 +281,7 @@ namespace AirLyrics
                 Near(overlapping[2].Start, 13), "clip overlapping syllables, keep rests");
             TestCalibration();
             TestAppleLinks();
-            TestPanelDurations();
+            TestTranscriptDurations();
             Console.WriteLine("PASS stable source upgrades, master isolation and overlapping syllables");
         }
     }

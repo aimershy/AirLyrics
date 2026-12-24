@@ -99,7 +99,7 @@ namespace AirLyrics
                 }
             }
             if(matched==0 || matched<needed*.60)return current;
-            return new MatchResult(copy,candidate.Source);
+            return new MatchResult(copy,candidate.Source,appleText:current.AppleText);
         }
     }
 }

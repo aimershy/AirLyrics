@@ -23,8 +23,7 @@ namespace AirLyrics
         public double LineGap = 8;
         public double GlobalAdvance = 0;
         public bool AutoSync = true;
-        // Never migrate the former default-on UI Automation preference.
-        public bool OpenApplePanel = false;
+        public bool CacheAppleWords = true;
         public bool LockOnStart = false, Second = true, OnlineEnabled = true, Panel = false, Highlight = true, Translation = true;
         public double? Left, Top;
         public Dictionary<string, double> Adjustments = new Dictionary<string, double>();
@@ -67,11 +66,14 @@ namespace AirLyrics
     {
         public Lyrics Song;
         public string Source;
+        public readonly bool VerifiedApple,AppleText;
         public readonly int TimedLines;
         public bool WordSync => TimedLines>0;
         public readonly bool Partial;
         string Timing=>!WordSync ? "估算扫色" : Partial ? "部分逐字" : "逐字时间";
-        public MatchResult(Lyrics song, string source) {
+        public MatchResult(Lyrics song, string source, bool verifiedApple=false,bool appleText=false) {
+            AppleText=appleText || source=="Apple Music";
+            VerifiedApple=verifiedApple && source=="Apple Music" && song!=null;
             Song=song; Source=source;
             TimedLines=song?.Lines.Count(WordQuality.HasWords)??0;
             Partial=WordSync && song.Lines.Any(l=>l.Text.Length>=3 && !WordQuality.HasWords(l));
@@ -87,7 +89,7 @@ namespace AirLyrics
     {
         const string Apple = "Apple Music";
         class Entry {
-            public Lyrics Song; public DateTime Written; public long Size; public string Fingerprint;
+            public Lyrics Song; public DateTime Written; public long Size; public string Fingerprint; public bool Retained;
         }
         readonly Dictionary<string,Entry> index = new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,(DateTime Written,long Size,string Id)> olderIds =
@@ -107,19 +109,21 @@ namespace AirLyrics
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
         }) { MaxResponseContentBufferSize = 1024 * 1024, Timeout = TimeSpan.FromSeconds(4) };
 
-        internal Sources() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        internal Sources(bool cacheWords=true) : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             @"Packages\AppleInc.AppleMusicWin_nzyj5cx40ttqa\AC\INetCache"),
-            Path.Combine(Preferences.Folder,"apple-ids.json")) {}
+            Path.Combine(Preferences.Folder,"apple-ids.json"),words:new AppleWordCache(
+                Path.Combine(Preferences.Folder,"AppleWords"))) { cacheEnabled=cacheWords; }
 
-        internal Sources(string cacheRoot, string linksFile, int recentLimit=500)
+        internal Sources(string cacheRoot, string linksFile, int recentLimit=500,AppleWordCache words=null)
         {
             this.cacheRoot=cacheRoot;
             this.linksFile=linksFile;
             this.recentLimit=recentLimit;
+            wordCache=words;
         }
 
         // The persistent index contains only hashed recording keys and numeric Apple IDs.
-        // The lyrics themselves must still be present in Apple's cache on every lookup.
+        // A link alone cannot supply lyrics. Both caches require ID and duration validation.
         Dictionary<string,long> AppleLinks()
         {
             if(appleLinks!=null)return appleLinks;
@@ -159,7 +163,7 @@ namespace AirLyrics
         }
 
         // Called explicitly only after the caller has corroborated this association.
-        // A hit based on recency alone in Local() never records anything by itself.
+        // A hit based on recency alone in Tentative() never records anything by itself.
         internal void RememberApple(Track t, MatchResult match)
         {
             if(match?.Source!=Apple || !FitsVerified(t,match.Song) || string.IsNullOrWhiteSpace(t.Title) ||
@@ -201,8 +205,9 @@ namespace AirLyrics
             } catch { return null; }
         }
 
-        static IEnumerable<FileInfo> Files(string directory)
+        static IEnumerable<FileInfo> Files(string directory,CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             var folder = new DirectoryInfo(directory);
             DirectoryInfo[] dirs;
             FileInfo[] files;
@@ -213,19 +218,19 @@ namespace AirLyrics
             } catch { yield break; }
             foreach(var item in files)
                 if(!item.Attributes.HasFlag(FileAttributes.ReparsePoint)) yield return item;
-            foreach(var d in dirs) foreach(var item in Files(d.FullName)) yield return item;
+            foreach(var d in dirs) foreach(var item in Files(d.FullName,token)) yield return item;
         }
 
-        Entry[] Current(Track t, CancellationToken token,bool forPanel=false)
+        Entry[] Current(Track t, CancellationToken token,string catalogId=null)
         {
             lock(gate) {
                 token.ThrowIfCancellationRequested();
                 // Never read unrelated HTTP cache entries. Bound work for very large libraries.
-                string saved=RememberedId(t),wanted=saved;
-                var files = Files(cacheRoot).Where(f => f.Length > 10 && f.Length < 4194304)
+                string wanted=RememberedId(t)??catalogId;
+                var files = Files(cacheRoot,token).Where(f => f.Length > 10 && f.Length < 4194304)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
                 var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                int olderBudget=500;
+                int olderBudget=500,retentionBudget=4;
                 for(int i=0;i<files.Length;i++) {
                     token.ThrowIfCancellationRequested();
                     var file=files[i];
@@ -239,23 +244,38 @@ namespace AirLyrics
                         if(!index.TryGetValue(file.FullName,out var entry) ||
                             entry.Written!=file.LastWriteTimeUtc || entry.Size!=file.Length) {
                             if(older && olderBudget--<=0)break;
-                            using var reader = new StreamReader(new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete), Encoding.UTF8);
-                            var song=Lyrics.ParseApple(reader.ReadToEnd());
+                            Lyrics song;
+                            using(var reader = new StreamReader(new FileStream(file.FullName,FileMode.Open,FileAccess.Read,
+                                FileShare.ReadWrite|FileShare.Delete), Encoding.UTF8))
+                                song=Lyrics.ParseApple(reader.ReadToEnd());
                             if(older)olderIds[file.FullName]=(file.LastWriteTimeUtc,file.Length,song?.Id);
                             if(song==null || (older && song.Id!=wanted))continue;
                             entry=index[file.FullName]=new Entry { Song=song, Written=file.LastWriteTimeUtc,Size=file.Length,
                                 Fingerprint=Online.Key(string.Join(" ",song.Lines.Select(l=>l.Text))) };
                         }
+                        // A previously verified file may disappear before its next play.
+                        // Retain a bounded number from the same scan, away from the player.
+                        if(retentionBudget>0 && wordCache!=null && cacheEnabled && !entry.Retained &&
+                            entry.Song.Id!=wanted && long.TryParse(entry.Song.Id,out var id) &&
+                            AppleLinks().ContainsValue(id) && entry.Song.Lines.Any(WordQuality.HasWords)) {
+                            lock(cacheGate)if(cacheEnabled) {
+                                token.ThrowIfCancellationRequested();
+                                wordCache.Save(entry.Song.Id,entry.Song);
+                                entry.Retained=true;
+                                retentionBudget--;
+                            }
+                        }
                         if(older && entry.Song.Id!=wanted)continue;
                         live.Add(file.FullName);
-                        if(entry.Song.Id==wanted && FitsVerified(t,entry.Song))wanted=null;
+                        if(entry.Song.Id==wanted && FitsVerified(t,entry.Song) &&
+                            Complete(new MatchResult(entry.Song,Apple,true)))wanted=null;
                     }
+                    catch(OperationCanceledException) {throw;}
                     catch { /* Apple may still be writing. Try again at the next scan. */ }
                 }
                 foreach(var key in index.Keys.Where(k=>!live.Contains(k)).ToArray())index.Remove(key);
                 if(olderIds.Count>files.Length+500)olderIds.Clear();
-                return index.Values.Where(e => Fits(t,e.Song) ||
-                    ((forPanel || (saved!=null && e.Song.Id==saved)) && FitsVerified(t,e.Song)))
+                return index.Values.Where(e => FitsVerified(t,e.Song))
                     .OrderBy(e=>Math.Abs(e.Song.Duration-t.Duration)).ThenByDescending(e=>e.Written).ToArray();
             }
         }
@@ -268,27 +288,6 @@ namespace AirLyrics
                 .ThenByDescending(c=>c.Written).FirstOrDefault()??e;
         }
 
-        Entry Local(Entry[] choices, Track t)
-        {
-            if (choices.Length == 0) return null;
-            string saved=RememberedId(t);
-            if(saved!=null) {
-                var verified=choices.FirstOrDefault(e=>e.Song.Id==saved && FitsVerified(t,e.Song));
-                if(verified!=null)return Richest(choices,verified);
-            }
-            string key = Online.Key(t.Title);
-            var estimated = DateTime.UtcNow.AddSeconds(-Math.Min(t.Position,86400));
-            var recent = choices.Where(e => Math.Abs((e.Written-estimated).TotalSeconds) < 12 ||
-                (DateTime.UtcNow-e.Written).TotalSeconds < 9).ToList();
-            if (saved==null && recent.Count == 1) return Richest(choices,recent[0]);
-            if (key.Length >= 3) {
-                var candidates = choices.Where(e=>e.Fingerprint.Contains(key)).ToList();
-                if(candidates.Count == 1 || (candidates.Count>1 && candidates[0].Song.Id.Length>0 &&
-                    candidates.Select(x=>x.Song.Id).Distinct().Count()==1)) return Richest(choices,candidates[0]);
-            }
-            return null;
-        }
-
         sealed class Response { public Item[] results { get; set; } }
         sealed class Item {
             public long trackId { get; set; }
@@ -297,30 +296,6 @@ namespace AirLyrics
             public string collectionName { get; set; }
             public double trackTimeMillis { get; set; }
         }
-        static async Task<Entry> CheckApple(Entry[] choices, Track t, CancellationToken token)
-        {
-            if(choices.Length == 0 || t.Title.Length > 512) return null;
-            bool cn = Regex.IsMatch(t.Title,@"[\u3400-\u9fff]");
-            string term = cn ? t.Title : (t.Title + " " + t.Artist);
-            string url = "https://itunes.apple.com/search?country=" + (cn ? "hk" : "us") +
-                "&entity=song&limit=25&term=" + Uri.EscapeDataString(term);
-            using var req = new HttpRequestMessage(HttpMethod.Get,url);
-            req.Headers.UserAgent.ParseAdd("AirLyrics/1.0");
-            using var data = await client.SendAsync(req,token);
-            data.EnsureSuccessStatusCode();
-            var json = Encoding.UTF8.GetString(await data.Content.ReadAsByteArrayAsync());
-            var records = new JavaScriptSerializer().Deserialize<Response>(json)?.results;
-            if (records == null) return null;
-            string name = Online.Key(t.Title), singer = Online.Key(t.Artist), album = Online.Key(t.Album);
-            var hits = records.Where(x=> Online.Key(x.trackName)==name && Math.Abs(x.trackTimeMillis/1000-t.Duration)<1.6 &&
-                ((singer.Length>0 && Online.Key(x.artistName)==singer) || (album.Length>0 && Online.Key(x.collectionName)==album)));
-            foreach(var item in hits) {
-                var candidate = choices.FirstOrDefault(c=>c.Song.Id==item.trackId.ToString());
-                if(candidate != null) return Richest(choices,candidate);
-            }
-            return null;
-        }
-
         // A cue points into the normalized, continuous text. This lets one long line
         // match a shorter line followed by more lines, or a word in a joined line.
         sealed class Transcript
@@ -460,7 +435,7 @@ namespace AirLyrics
                 });
                 aligned.Lines.Add(copy);
             }
-            return new MatchResult(aligned,data.Source);
+            return new MatchResult(aligned,data.Source,data.VerifiedApple && offset==0 && scale==1,data.AppleText);
         }
 
         internal static MatchResult CalibrateAgainstApple(MatchResult current, MatchResult native) =>
@@ -475,8 +450,7 @@ namespace AirLyrics
             if(!TryAlignment(native,current,out var apple,out var online,out double offset,out double drift))
                 return current;
             shift=offset; scale=1+drift;
-            if(!current.WordSync || (native.WordSync && !native.Partial &&
-                !string.IsNullOrEmpty(native.Song.Id) && native.Song.Id==current.Song.Id))
+            if(!current.WordSync || (native.VerifiedApple && native.WordSync && !native.Partial))
                 return AlignedCopy(native,online,0,1);
             if(shift==0 && drift==0)return current;
             // Preserve the network transcript's word coverage even when the native
@@ -508,15 +482,18 @@ namespace AirLyrics
             original?.Song==null || timed==null ? original :
                 StableUpgrade(original,new MatchResult(timed,"网易云音乐"));
 
-        // UIA row names may contain time labels. Confirm several independent
-        // phrases in the existing cache, without relying on translated titles.
-        internal MatchResult MatchPanel(Track t,string[] rows,CancellationToken token,string previousId=null)
+        // A second transcript can corroborate a local file even when Apple uses
+        // a different language for the track title. The caller also checks timing.
+        internal MatchResult MatchTranscript(Track t,string[] rows,CancellationToken token,string previousId=null)
+            => MatchTranscript(t,rows,token,previousId,Current(t,token));
+
+        static MatchResult MatchTranscript(Track t,string[] rows,CancellationToken token,
+            string previousId,Entry[] choices)
         {
             if(rows==null || rows.Length<3 || t.Duration<=0)return null;
-            var visible=rows.Where(r=>!string.IsNullOrWhiteSpace(r)).Select(Online.Key)
+            var phrases=rows.Where(r=>!string.IsNullOrWhiteSpace(r)).Select(Online.Key)
                 .Where(r=>r.Length>=4).Distinct().Take(16).ToArray();
-            if(visible.Length<3)return null;
-            var choices=Current(t,token,true);
+            if(phrases.Length<3)return null;
             Entry found=null;
             foreach(var entry in choices) {
                 token.ThrowIfCancellationRequested();
@@ -524,14 +501,14 @@ namespace AirLyrics
                 var lines=entry.Song.Lines.Select(l=>Online.Key(l.Text)).Where(s=>s.Length>=4).ToArray();
                 var matches=new HashSet<string>();
                 int next=0;
-                foreach(var row in visible) {
+                foreach(var row in phrases) {
                     int at=Array.FindIndex(lines,next,line=>row.Contains(line));
                     if(at<0)continue;
                     matches.Add(lines[at]);
                     next=at+1;
                 }
                 if(matches.Count<3 || matches.Sum(x=>x.Length)<14)continue;
-                if(!Fits(t,entry.Song) && (matches.Count<4 || matches.Count<visible.Length*.65 ||
+                if(!Fits(t,entry.Song) && (matches.Count<4 || matches.Count<phrases.Length*.65 ||
                     matches.Sum(x=>x.Length)<20))continue;
                 if(found!=null && entry.Song.Id!=found.Song.Id)return null;
                 found=entry;
@@ -539,46 +516,24 @@ namespace AirLyrics
             return found==null || found.Song.Id==previousId ? null : new MatchResult(Richest(choices,found).Song,Apple);
         }
 
-        public MatchResult Recheck(Track t,CancellationToken token)
+        async Task<MatchResult> External(Track t,bool refresh,CancellationToken token)
         {
-            var found=Local(Current(t,token),t);
-            return found==null? null : new MatchResult(found.Song,Apple);
-        }
-        public async Task<MatchResult> Resolve(Track t, string manual, bool network, bool refresh, CancellationToken token)
-        {
-            var imported=LoadFile(manual);
-            if(imported!=null) return new MatchResult(imported,"本地文件");
-            var choices=Current(t,token);
-            var best=Local(choices,t);
-            if(best!=null) return new MatchResult(best.Song,Apple);
             string key=CacheKey(t);
-            if (!refresh && t.Duration>0) lock(gate) if(known.TryGetValue(key, out var saved)) {
-                if(saved.Source!=Apple && network)return saved;
-                if(saved.Source==Apple) {
-                    var live=choices.FirstOrDefault(e=>e.Song.Id==saved.Song.Id);
-                    if(live!=null)return new MatchResult(Richest(choices,live).Song,Apple);
-                }
-            }
-            token.ThrowIfCancellationRequested();
-            if(!network) return new MatchResult(null, "请在 Apple Music 打开歌词，或右键导入 LRC");
+            if(!refresh && t.Duration>0)lock(gate)if(known.TryGetValue(key,out var saved))return saved;
             var errors = 0;
-            try { best = await CheckApple(choices,t,token); }
-            catch { token.ThrowIfCancellationRequested(); }
-            MatchResult result = best == null ? null : new MatchResult(best.Song, Apple);
-            if(result == null) {
-                // Alternate lyric providers run only after the player's own cache misses.
-                bool chinese=Regex.IsMatch(t.Title,@"[\u3400-\u9fff]");
-                foreach(bool cloud in new[] { chinese,!chinese }) {
-                    token.ThrowIfCancellationRequested();
-                    try {
-                        string lrc = cloud
-                            ? await CloudLyrics.FindAsync(t.Title,t.Artist,t.Album,t.Duration,token)
-                            : await Online.FindAsync(t.Title,t.Artist,t.Album,t.Duration,token);
-                        var song=Lyrics.ParseLrc(lrc);
-                        if(song !=null) { result=new MatchResult(song,cloud ? "网易云音乐" : "AMLL"); break; }
-                    }
-                    catch { token.ThrowIfCancellationRequested(); errors++; }
+            MatchResult result=null;
+            // Alternate lyric providers run only after the player's own cache misses.
+            bool chinese=Regex.IsMatch(t.Title,@"[\u3400-\u9fff]");
+            foreach(bool cloud in new[] { chinese,!chinese }) {
+                token.ThrowIfCancellationRequested();
+                try {
+                    string lrc = cloud
+                        ? await CloudLyrics.FindAsync(t.Title,t.Artist,t.Album,t.Duration,token)
+                        : await Online.FindAsync(t.Title,t.Artist,t.Album,t.Duration,token);
+                    var song=Lyrics.ParseLrc(lrc);
+                    if(song !=null) { result=new MatchResult(song,cloud ? "网易云音乐" : "AMLL"); break; }
                 }
+                catch { token.ThrowIfCancellationRequested(); errors++; }
             }
             if(result == null) return new MatchResult(null,errors==2 ? "联网失败，右键重试或导入 LRC" : "暂无同步歌词，可打开苹果音乐歌词或右键导入 LRC");
             token.ThrowIfCancellationRequested();

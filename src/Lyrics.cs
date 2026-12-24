@@ -48,8 +48,7 @@ namespace AirLyrics
                 var data = Field(root, "data") as IList;
                 object first = data != null && data.Count > 0 ? data[0] : root;
                 object attr = Field(first, "attributes") ?? first;
-                var song = ParseTtml(Field(attr, "ttmlLocalizations") as string)
-                        ?? ParseTtml(Field(attr, "ttml") as string);
+                var song = AppleTtml(Field(attr, "ttml") as string, Field(attr, "ttmlLocalizations") as string);
                 if (song == null) return null;
                 var play = Field(attr, "playParams");
                 foreach (var candidate in new[] { Field(play, "catalogId"), Field(first, "id"),
@@ -65,6 +64,63 @@ namespace AirLyrics
             {
                 return null;
             }
+        }
+
+        // Both Apple documents can be valid while only one has syllable timing.
+        // A single wrapper span or several spans at one onset still give line timing.
+        static int TimedSpans(Line line)
+        {
+            int count = 0;
+            double previous = -1;
+            foreach (var word in line.Words)
+            {
+                if (word.Start <= previous) continue;
+                for (int i = word.Index; i < word.Index + word.Length; i++)
+                {
+                    if (!char.IsLetterOrDigit(line.Text, i)) continue;
+                    previous = word.Start;
+                    count++;
+                    break;
+                }
+            }
+            return count >= 2 ? count : 0;
+        }
+
+        static Lyrics AppleTtml(string original, string localized)
+        {
+            var source = ParseTtml(original);
+            if (original == localized) return source;
+            var variant = ParseTtml(localized);
+            if (source == null || variant == null) return source ?? variant;
+
+            static (int Rows, int Spans) Coverage(Lyrics song)
+            {
+                int rows = 0, spans = 0;
+                foreach (var line in song.Lines)
+                {
+                    int count = TimedSpans(line);
+                    if (count > 0) { rows++; spans += count; }
+                }
+                return (rows, spans);
+            }
+            // Keep the localized rendering on a tie. Never join by row number:
+            // one version can omit a verse or split a repeated chorus differently.
+            bool preferSource = Coverage(source).CompareTo(Coverage(variant)) > 0;
+            var best = preferSource ? source : variant;
+            var other = preferSource ? variant : source;
+            var byStart = other.Lines.ToLookup(l => l.Start);
+            foreach (var group in best.Lines.GroupBy(l => l.Start))
+            {
+                var matches = byStart[group.Key];
+                if (group.Count() != 1 || matches.Count() != 1) continue;
+                var line = group.First();
+                var match = matches.First();
+                if (line.Text != match.Text) continue;
+                if (line.Translation == "") line.Translation = match.Translation;
+                if (line.End == match.End && TimedSpans(match) > TimedSpans(line))
+                    line.Words = match.Words;
+            }
+            return best;
         }
 
         static string Attr(XElement element, string name) =>

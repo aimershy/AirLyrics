@@ -1,8 +1,8 @@
 # AirLyrics 轻词
 
-Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。切歌时自动加载 Apple Music 歌词，支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
+Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。切歌时自动查找 Apple Music 原版逐字歌词，无需展开侧栏，支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
 
-**[下载 Windows x64 便携版 1.7.2](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.7.2-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.8.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.8.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -35,11 +35,16 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 切歌自动加载歌词
 
-切歌后先查找手动导入的文件和 Apple Music 本机歌词，允许联网时也会按歌名和歌手补词。轻词会检查稍后写入的本机缓存。默认不操作 Apple Music 界面。切歌会取消之前的匹配。
+从 1.8.0 起，轻词移除了查找、点击和切换 Apple Music 侧栏的代码。旧版「自动展开歌词面板」设置不再生效。播放时可以一直关着侧栏。
 
-从 1.7.2 起，「自动展开歌词面板」默认关闭，旧版的默认开启设置不会沿用。部分 WinUI 窗口在辅助功能接口查找控件时可能无响应，遇到过卡顿的用户建议保持关闭。只有主动开启、当前正在播放且其他来源都未命中时，轻词才会短暂访问侧栏。侧栏原来已打开时会保持打开。若个别歌曲没有匹配到，可手动在 Apple Music 中打开一次歌词或导入 LRC。
+1. 切歌时取消上一首的匹配。手动导入的文件优先，其次查找 Apple Music 本机歌词及轻词保留的原版逐字缓存。
+2. 核对歌曲编号和时长。如果歌词在尾奏前结束，轻词会结合曲目编号或多句歌词及时间来确认版本。联网搜索仅使用歌名和歌手。
+3. 如果先显示了其他平台的歌词，轻词仍会留意苹果歌词文件的变化，并定期复查。核实完整的苹果逐字时间后，自动切回原版。关闭「自动校准」也能切换。
+4. 右键菜单顶部显示时间来源。「Apple Music · 逐字时间」表示使用 Apple Music 的逐字时间。若显示其他平台名称，说明时间由该平台提供。
 
-匹配明确后，仅将曲目标识的哈希值和 Apple 曲目编号保存到 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，帮助英文歌名对应中文歌词。再次播放仍须验证 Apple 缓存和时长。删除该文件可清除关联。
+**原版覆盖范围**　[Windows 媒体会话](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmediaproperties)没有提供歌词字段。[Apple 的歌曲信息](https://developer.apple.com/documentation/musickit/song/haslyrics)可以标明是否有歌词。若苹果没有在本机提供原版同步数据，轻词也没有保存过，就无法保证取得该曲的原版逐字时间。可启用「联网补充歌词」，也可手动导入自己的文件。
+
+**缓存苹果逐字歌词**　默认开启。轻词只在本机为已核实的 Apple 曲目保存原版逐字数据，使用 Windows 当前用户加密，存放在 `%LOCALAPPDATA%\AirLyrics\AppleWords`，最多 512 首、合计 64 MiB。关闭开关时清除轻词的逐字缓存，不影响 Apple Music 的文件或手动导入的歌词。曲目标识的哈希值和 Apple 数字编号单独保存在 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，便于复播核对。该文件不含歌词正文。
 
 ## 自动补充逐字时间
 
@@ -72,7 +77,7 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 ## 同步与隐私
 
 - 通过 Windows 媒体会话读取播放进度，优先使用手动导入的 LRC、TTML 或 Apple Music 本机缓存。不控制播放、不录制音频。
-- 需要补充歌词或核对版本时，默认按歌名和歌手查询 Apple、酷狗音乐、网易云音乐或 AMLL，再用相应服务返回的曲目标识和下载凭据获取歌词。歌词正文不作为搜索条件。专辑和时长只在本机比对。可在右键菜单关闭「联网补充歌词」。Apple Music 自行加载面板时可能联网，轻词是否尝试展开面板由「自动展开歌词面板」单独控制。
+- 需要补充歌词或核对版本时，默认按歌名和歌手查询 Apple、酷狗音乐、网易云音乐或 AMLL，再用相应服务返回的曲目标识和下载凭据获取歌词。歌词正文不作为搜索条件。专辑和时长只在本机比对。可在右键菜单关闭「联网补充歌词」。轻词不会操作 Apple Music 的歌词面板。
 - 有字词时间戳时逐字同步。仅有逐行时间时，按句长估算扫色，长音和停顿可能存在偏差。播放器的进度上报和歌词源本身都可能有延迟。
 - 本项目不分发歌曲或歌词库。第三方服务、曲库覆盖率及 Apple Music 缓存格式可能变化。
 
@@ -89,10 +94,10 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.7.2-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.8.0-win-x64.zip` 的 SHA-256 为
 
 ```text
-080452511293345b23edf6e78aed151bbf234bf55804e6b8d5553c3045800e00
+560d371845a89b21f8aeaa1ba248b713cb34ba63066ac4655eda1cc56db1092b
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。

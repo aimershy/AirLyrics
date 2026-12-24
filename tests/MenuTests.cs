@@ -37,13 +37,15 @@ namespace AirLyrics
                 }
                 var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
                 var legacy=serializer.Deserialize<Preferences>("{}");
-                var upgraded=serializer.Deserialize<Preferences>("{\"AutoLoadApple\":true}");
-                if(p.OpenApplePanel || legacy.OpenApplePanel || upgraded.OpenApplePanel)
-                    throw new Exception("Apple sidebar must default off for new and upgraded settings");
+                var upgraded=serializer.Deserialize<Preferences>("{\"OpenApplePanel\":false,\"OnlineEnabled\":false}");
+                var earlier=serializer.Deserialize<Preferences>("{\"AutoLoadApple\":true}");
+                if(!p.CacheAppleWords || !legacy.CacheAppleWords || !upgraded.CacheAppleWords ||
+                    upgraded.OnlineEnabled || !earlier.CacheAppleWords)
+                    throw new Exception("Apple word cache must default on independently of old panel and network settings");
                 if(!p.AutoSync || !legacy.AutoSync)
                     throw new Exception("automatic sync must default on with new and legacy settings");
-                var appleTitles=new[]{"自动展开歌词面板","自動展開歌詞面板",
-                    "Auto-open lyrics panel","歌詞パネルを自動で開く"};
+                var appleTitles=new[]{"缓存苹果逐字歌词","快取蘋果逐字歌詞",
+                    "Cache Apple lyrics","Apple の同期歌詞を保存"};
                 var appleTips=new HashSet<string>();
                 var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
                 var syncTips=new HashSet<string>();
@@ -59,23 +61,24 @@ namespace AirLyrics
                         !All(sync).OfType<TextBlock>().Any(b=>b.Text==syncTitles[k]) ||
                         !(sync.ToolTip is string tip) || string.IsNullOrWhiteSpace(tip) || !syncTips.Add(tip))
                         throw new Exception("automatic sync localization or initial state "+code);
-                    var apple=All(Surface).OfType<Press>().Single(b=>(string)b.Tag=="apple-lyrics");
-                    if(!apple.IsEnabled || AutomationProperties.GetItemStatus(apple)!="0" ||
+                    var apple=All(Surface).OfType<Press>().Single(b=>(string)b.Tag=="apple-cache");
+                    if(!apple.IsEnabled || AutomationProperties.GetItemStatus(apple)!="1" ||
                         AutomationProperties.GetName(apple)!=appleTitles[k] ||
                         !All(apple).OfType<TextBlock>().Any(b=>b.Text==appleTitles[k]) ||
                         !(apple.ToolTip is string hint) || !hint.Contains("Apple Music") || !appleTips.Add(hint) ||
                         apple.TranslatePoint(new Point(),Surface).Y>=sync.TranslatePoint(new Point(),Surface).Y)
-                        throw new Exception("Apple lyrics localization, placement or initial state "+code);
-                    bool initialOnline=p.OnlineEnabled;
+                        throw new Exception("Apple cache localization, placement or initial state "+code);
+                    bool initialOnline=p.OnlineEnabled,initialHighlight=p.Highlight;
                     Flush();
-                    Click("apple-lyrics");
-                    if(!p.OpenApplePanel || !dirty || AutomationProperties.GetItemStatus(apple)!="1" ||
-                        !serializer.Deserialize<Preferences>(serializer.Serialize(p)).OpenApplePanel)
-                        throw new Exception("explicit Apple sidebar opt-in not retained");
-                    Click("apple-lyrics");
-                    if(p.OpenApplePanel || AutomationProperties.GetItemStatus(apple)!="0" ||
-                        !p.AutoSync || p.OnlineEnabled!=initialOnline)
-                        throw new Exception("Apple lyrics switch must be independent of online search and auto-sync");
+                    Click("apple-cache");
+                    if(p.CacheAppleWords || !dirty || AutomationProperties.GetItemStatus(apple)!="0" ||
+                        serializer.Deserialize<Preferences>(serializer.Serialize(p)).CacheAppleWords ||
+                        !p.AutoSync || p.OnlineEnabled!=initialOnline || p.Highlight!=initialHighlight)
+                        throw new Exception("disabling the Apple cache must persist without changing other settings");
+                    Click("apple-cache");
+                    if(!p.CacheAppleWords || AutomationProperties.GetItemStatus(apple)!="1" ||
+                        !p.AutoSync || p.OnlineEnabled!=initialOnline || p.Highlight!=initialHighlight)
+                        throw new Exception("Apple cache must be independent of online search, highlight and auto-sync");
                     for(int i=0;i<Palette.Count;i++){
                         int before=p.Theme;
                         host.PreviewColor(i);
@@ -127,7 +130,7 @@ namespace AirLyrics
                     var range=All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="spacing");
                     range.Value=7.5;
                     var restored=serializer.Deserialize<Preferences>(serializer.Serialize(p));
-                    if(restored.OpenApplePanel || !restored.AutoSync || restored.Theme!=9 ||
+                    if(!restored.CacheAppleWords || !restored.AutoSync || restored.Theme!=9 ||
                         restored.Locale!=code || restored.Spacing!=7.5)throw new Exception("saved preferences");
                     if(restored.FontName!="Consolas" || restored.LineGap!=48 || restored.GlobalAdvance!=.25 ||
                         restored.Adjustments[host.key]!=-.05)throw new Exception("calibration and type settings");
@@ -138,7 +141,7 @@ namespace AirLyrics
                     Click("line-gap-reset");if(p.LineGap!=8)throw new Exception("line gap reset");
                     Click("font");Click("font-default");if(p.FontName!="")throw new Exception("font reset");
                     Click("spacing-reset");if(p.Spacing!=2)throw new Exception("reset");
-                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, Apple lyrics, auto-sync, calibration across tracks, reset and saved preferences");
+                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, Apple word cache, auto-sync, calibration across tracks, reset and saved preferences");
                     k++;
                 }
                 Flush();

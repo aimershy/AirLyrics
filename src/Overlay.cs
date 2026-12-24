@@ -19,10 +19,14 @@ namespace AirLyrics
         [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetStyle(IntPtr hwnd,int index);
         [DllImport("user32.dll",EntryPoint="SetWindowLongW")] static extern int SetStyle(IntPtr hwnd,int index,int style);
         const int EXSTYLE=-20, Transparent=0x20, ToolWindow=0x80;
-        readonly Sources sources=new Sources();
+        readonly Sources sources;
         readonly Playback player=new Playback();
-        readonly AppleLoader appleLoader=new AppleLoader();
-        CancellationTokenSource panelRequest,wordRequest;
+        CancellationTokenSource wordRequest;
+        Sources.NativeLookup nativeLookup;
+        System.IO.FileSystemWatcher watcher;
+        int cacheChanged;
+        DateTime nextEventCheck;
+        Task cacheChange=Task.CompletedTask;
         readonly PlayClock clock=new PlayClock();
         readonly DispatcherTimer poll=new DispatcherTimer(), tick=new DispatcherTimer(), leave=new DispatcherTimer();
         readonly Preferences prefs;
@@ -52,6 +56,9 @@ namespace AirLyrics
         {
             preview=testing; ephemeral=testing || lifetime!=null;
             prefs=ephemeral?new Preferences():Preferences.Load();
+            sources=new Sources(!ephemeral && prefs.CacheAppleWords);
+            if(!ephemeral && !prefs.CacheAppleWords)
+                cacheChange=Task.Run(()=>sources.SetWordCache(false));
             clock.Automatic=prefs.AutoSync;
             Title=AppTitle;
             WindowStyle=WindowStyle.None; ResizeMode=ResizeMode.NoResize; AllowsTransparency=true;
@@ -93,10 +100,11 @@ namespace AirLyrics
             Loaded+=(s,e)=>{
                 if(automatic && prefs.LockOnStart)SetLocked(true,false);
                 else EnsureLayer(true);
+                if(!ephemeral)watcher=sources.WatchApple(()=>Interlocked.Exchange(ref cacheChanged,1));
                 Draw();Poll();tick.Start();poll.Start();life.Start();
             };
             Closed+=(s,e)=>{
-                closing=true; life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
+                closing=true; watcher?.Dispose();life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged;
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
                 menu?.Close();icon?.Dispose();
@@ -129,12 +137,15 @@ namespace AirLyrics
             prefs.Size=Math.Min(60,Math.Max(18,prefs.Size+amount));
             SizeOverlay(true);SavePosition();Flash(T("字号")+"  "+prefs.Size);
         }
-        void SetOpenApplePanel(bool enabled)
+        async void SetCacheAppleWords(bool enabled)
         {
-            prefs.OpenApplePanel=enabled;
+            prefs.CacheAppleWords=enabled;
             if(ephemeral)return;
-            if(!enabled)panelRequest?.Cancel();
-            else if(track!=null && !loading && result?.Song==null)Fetch(false);
+            lookup?.Cancel();
+            // Serialize rapid off/on toggles so clearing always precedes re-enabling.
+            var change=cacheChange=cacheChange.ContinueWith(_=>sources.SetWordCache(enabled),TaskScheduler.Default);
+            await change;
+            if(!closing && cacheChange==change && track!=null)Fetch(false);
         }
         void SetHighlight(bool enabled)
         {
@@ -177,19 +188,10 @@ namespace AirLyrics
         }
         void ScheduleCheck()
         {
-            bool words=result?.WordSync==true;
-            bool watchSource=prefs.AutoSync && result?.Source!="Apple Music";
-            if(result?.Source=="本地文件" || (words && !watchSource)) {
-                nextCheck=DateTime.MaxValue;
-                return;
-            }
-            // Delayed Apple cache writes are common after a skip. Back off once
-            // external word timing is already available. This never uses the network.
-            int delay=referenceChecks<3 ? 7 : referenceChecks<5 ? 20 : 60;
-            if(words && lastReference!=null)delay=60;
-            else if(referenceChecks==0)delay=2;
-            else if(words)delay=Math.Min(60,6<<Math.Min(4,referenceChecks-1));
-            nextCheck=DateTime.UtcNow.AddSeconds(delay);
+            // A non-Apple result, even with word timing or manual clock settings,
+            // must not stop the search for late native data.
+            int delay=referenceChecks==0 ? 1 : referenceChecks<3 ? 4 : referenceChecks<5 ? 15 : 60;
+            nextCheck=Sources.Complete(result) ? DateTime.MaxValue : DateTime.UtcNow.AddSeconds(delay);
         }
         double TotalAdvance=>Math.Round(prefs.GlobalAdvance+adjustment,2);
         void LoadAdjustment(Track t) {
@@ -266,9 +268,9 @@ namespace AirLyrics
                 if(!changed && t.Duration<=0)t.Duration=track.Duration;
                 if(clock.Sync(t))transition.Reset();
                 if(changed) {
-                    // During a skip the previous lyrics may still be visible in Apple's sidebar.
+                    // A skip can leave a just-written file from the previous recording.
                     previousAppleId=track!=null && track.Key!=t.Key
-                        ? (result?.Source=="Apple Music" ? result.Song?.Id : lastReference?.Id) : null;
+                        ? (result?.Source=="Apple Music" ? result.Song?.Id : lastReference?.Id)??previousAppleId : null;
                 }
                 track=t;
                 if(changed) {
@@ -276,21 +278,16 @@ namespace AirLyrics
                     LoadAdjustment(t);
                     Fetch(false);return;
                 }
-                if(!loading && !checking && DateTime.UtcNow>=nextCheck) Recheck();
+                if(!loading && !checking && !Sources.Complete(result)) {
+                    var now=DateTime.UtcNow;
+                    if(now>=nextCheck || (now>=nextEventCheck && Volatile.Read(ref cacheChanged)!=0)) {
+                        Interlocked.Exchange(ref cacheChanged,0);
+                        nextEventCheck=now.AddSeconds(1);
+                        Recheck();
+                    }
+                }
             }
             finally { reading=false; }
-        }
-        async Task<MatchResult> CheckPanel(Track t,CancellationToken token)
-        {
-            if(ephemeral || !prefs.OpenApplePanel || closing)return null;
-            using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
-            panelRequest=request;
-            try {
-                var match=await appleLoader.Load(t,sources,request.Token,previousAppleId);
-                return request.IsCancellationRequested ? null : match;
-            }
-            catch(Exception) when (!token.IsCancellationRequested) {return null;}
-            finally {if(panelRequest==request)panelRequest=null;}
         }
         async void Fetch(bool refresh)
         {
@@ -301,6 +298,7 @@ namespace AirLyrics
             result=null;loading=true;nextCheck=DateTime.MaxValue;
             transition.Reset();lastReference=null;referenceChecks=0;
             bool network=prefs.OnlineEnabled;
+            var request=nativeLookup=new Sources.NativeLookup(network,previousAppleId);
             prefs.LocalFiles.TryGetValue(key,out var local);
             Draw();
             try {
@@ -312,11 +310,7 @@ namespace AirLyrics
                 token.ThrowIfCancellationRequested();
                 if(track==null || closing)return;
                 t=track;
-                var match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
-                token.ThrowIfCancellationRequested();
-                // Optional compatibility fallback only. The default lookup never touches the player's UI.
-                if(match?.Song==null && prefs.OpenApplePanel && t.Playing && string.IsNullOrEmpty(local))
-                    match=await CheckPanel(t,token)??match;
+                var match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token,request),token);
                 if(token.IsCancellationRequested || closing)return;
                 result=match;
                 Draw();
@@ -343,26 +337,24 @@ namespace AirLyrics
             bool auto=prefs.AutoSync;
             double position=clock.Seconds+TotalAdvance;
             try {
-                // Rechecks are always local. Never walk a WinUI tree on a timer.
-                token.ThrowIfCancellationRequested();
-                var update=await Task.Run(()=>{
-                    var native=sources.Recheck(t,token);
+                var request=nativeLookup;
+                var update=await Task.Run(async ()=>{
+                    var native=await sources.Probe(t,request,current,token);
                     double shift=0,scale=1;
                     var aligned=current;
-                    if(native?.Song!=null && (current?.Song==null || native.Song!=reference)) {
-                        if(auto && current?.Song!=null && current.Source!="Apple Music")
-                            aligned=Sources.CalibrateAgainstApple(current,native,out shift,out scale);
-                        else aligned=Sources.StableUpgrade(current,native,position,auto);
-                    }
+                    if(native?.Song!=null && (current?.Song==null || native.Song!=reference ||
+                        (current.Source=="Apple Music" && !current.VerifiedApple && native.VerifiedApple)))
+                        aligned=Sources.PreferApple(current,native,auto,position,out shift,out scale);
                     return (native,aligned,shift,scale);
                 },token);
                 if(token.IsCancellationRequested || closing || current!=result || auto!=prefs.AutoSync)return;
-                if(auto && update.native!=null)lastReference=update.native.Song;
+                if(update.native!=null)lastReference=update.native.Song;
                 if(update.aligned!=current) {
                     double media=clock.Seconds;
                     var frame=Frame.Pick(t,current,media+TotalAdvance,prefs.Translation,prefs.Locale);
                     if(frame.Active!=null)
                         transition.Align(media,TotalAdvance,update.shift,update.scale);
+                    wordRequest?.Cancel();
                     result=update.aligned;
                     Draw();
                     if(result.Source=="Apple Music")SupplementWords(false);

@@ -73,6 +73,48 @@ namespace AirLyrics
             Check(Lyrics.ParseApple("{broken") == null && Lyrics.ParseTtml("<tt>") == null, "Invalid input");
         }
 
+        static void AppleVariants()
+        {
+            Lyrics Parse(string ttml, string ttmlLocalizations)
+            {
+                var song = Lyrics.ParseApple(new JavaScriptSerializer().Serialize(new
+                {
+                    data = new[] { new { id = "817", attributes = new { ttml, ttmlLocalizations } } }
+                }));
+                Validate(song);
+                Check(song.Id == "817", "Variant preserves Apple ID");
+                return song;
+            }
+
+            const string head = "<tt xml:lang='en'><head><translation type='subtitle' xml:lang='zh-Hans'>" +
+                "<text for='A'>例句</text></translation></head><body>";
+            const string timed = "<p begin='1' end='3'><span begin='1'>Test</span> " +
+                "<span begin='1.72'>phrase</span></p>";
+            const string row = "<p id='A' begin='1' end='3'>Test phrase</p>";
+            const string end = "</body></tt>";
+            const string original = "<tt><body>" + timed + end;
+            const string localized = head + row + end;
+            var first = Parse(original, localized).Lines[0];
+            Check(first.Words.Count == 2 && first.Words[1].Start == 1.72 && first.Translation == "例句",
+                "Localized line timing must not mask native words");
+            Check(Parse(localized, original).Lines[0].Words.Count == 2, "Prefer richer localization");
+            Check(Parse(original, localized.Replace("Test phrase", "Other words")).Lines[0].Translation == "",
+                "Different text must not inherit a translation");
+            Check(Parse(original, localized.Replace("begin='1'", "begin='2'")).Lines[0].Translation == "",
+                "Repeated text at another time must not inherit a translation");
+            Check(Parse(original, head + row + row + end).Lines[0].Translation == "",
+                "Ambiguous simultaneous lines must not inherit a translation");
+            Check(Parse(original, "<!DOCTYPE tt>" + localized).Lines[0].Words.Count == 2,
+                "Prohibited DTD in one variant must not discard the other");
+            Check(Parse("<tt>", localized).Lines[0].Translation == "例句", "Malformed original fallback");
+            const string later = "<p begin='4' end='6'>Next test</p>";
+            const string laterTimed = "<p begin='4' end='6'><span begin='4'>Next</span> " +
+                "<span begin='5'>test</span></p>";
+            var mixed = Parse("<tt><body>" + timed + later + end, head + row + laterTimed + end);
+            Check(mixed.Lines.All(l => l.Words.Count == 2) && mixed.Lines[0].Translation == "例句",
+                "Complementary Apple timings for identical rows");
+        }
+
         static void Lrc()
         {
             string lrc = "\uFEFF[ar:Test]\r\n[00:15.5][0:03.50]两次出现\r\n[00:08]\n" +
@@ -111,6 +153,7 @@ namespace AirLyrics
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
             Ttml();
+            AppleVariants();
             Lrc();
             Console.WriteLine("Synthetic TTML, Apple JSON, LRC passed");
             // Read an external fixture directory only when its path was explicitly supplied.

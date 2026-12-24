@@ -35,11 +35,11 @@ namespace AirLyrics
             ["默认字体"]=new[]{"預設字型","Default font","標準フォント"},
             ["搜索本机字体"]=new[]{"搜尋電腦上的字型","Search installed fonts","フォントを検索"},
             ["未找到匹配的字体"]=new[]{"找不到相符的字型","No fonts found","該当するフォントがありません"},
-            ["自动展开歌词面板"]=new[]{"自動展開歌詞面板","Auto-open lyrics panel","歌詞パネルを自動で開く"},
-            ["本机和联网均未匹配到歌词时，短暂展开 Apple Music 歌词侧栏。\n这可能影响播放器响应，建议保持关闭。"]=new[]{
-                "本機和網路都找不到歌詞時，會暫時展開 Apple Music 歌詞側欄。\n這可能影響播放器的回應速度，建議保持關閉。",
-                "Briefly opens the Apple Music lyrics sidebar if no lyrics are found\nlocally or online. This may slow the player down. We recommend\nleaving this off.",
-                "端末とオンラインの両方で歌詞が見つからない場合、\nApple Music の歌詞パネルを一時的に開きます。\n動作が遅くなる場合があるため、オフのままをおすすめします。"},
+            ["缓存苹果逐字歌词"]=new[]{"快取蘋果逐字歌詞","Cache Apple lyrics","Apple の同期歌詞を保存"},
+            ["仅在本机加密缓存已核实的 Apple Music 逐字歌词。\n关闭后会清除轻词保存的这份缓存。轻词不会操作 Apple Music 界面。"]=new[]{
+                "僅在本機加密快取已核實的 Apple Music 逐字歌詞。\n關閉後會清除輕詞儲存的這份快取。輕詞不會操作 Apple Music 介面。",
+                "AirLyrics encrypts and caches verified word-synced Apple Music\nlyrics only on this PC. Turning this off clears that cache.\nAirLyrics never controls the Apple Music interface.",
+                "照合済みの Apple Music の単語同期歌詞を暗号化し、\nこの端末にのみ保存します。オフにするとこのキャッシュを削除します。\nAirLyrics が Apple Music の画面を操作することはありません。"},
             ["自动校准"]=new[]{"自動校準","Auto-sync","自動同期"},
             ["切歌时自动对齐，播放中持续纠偏。手动校准仍生效。"]=new[]{
                 "切換歌曲時自動對齊，播放中持續修正時間差。手動校準仍有效。",

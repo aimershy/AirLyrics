@@ -101,39 +101,33 @@ namespace AirLyrics
             };
         }
 
-        public Task<Track> Read()=>ReadCore(false);
-        public Task<Track> ReadFresh()=>ReadCore(true);
-
-        async Task<Track> ReadCore(bool force)
+        public async Task<Track> Read()
         {
             if(disposed || Interlocked.Exchange(ref reading,1)!=0)return null;
             try {
                 if(disposed)return null;
                 if(manager==null)manager=await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
                 if(disposed)return null;
-                // Short-lived panel checks must not install persistent event handlers.
-                if(!force && !watching) {
+                if(!watching) {
                     manager.SessionsChanged+=SessionChanged;
                     watching=true;
                 }
                 int generation=Volatile.Read(ref sessions);
                 var session=player;
-                if(force || session==null || selected!=generation || Now>=scanAt) {
+                if(session==null || selected!=generation || Now>=scanAt) {
                     session=manager.GetSessions().Where(x =>
                         x.SourceAppUserModelId.StartsWith("AppleInc.AppleMusicWin_",StringComparison.OrdinalIgnoreCase))
                         .OrderByDescending(x=>x.GetPlaybackInfo()?.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                         .FirstOrDefault();
-                    if(!force) {
-                        Select(session);
-                        selected=generation;
-                        scanAt=Now+5;
-                    }
+                    Select(session);
+                    selected=generation;
+                    scanAt=Now+5;
                 }
                 if(session==null || disposed)return null;
                 int current=Volatile.Read(ref revision);
-                var sample=force ? null : Timeline(session);
+                var sample=Timeline(session);
                 Track fresh=null;
-                if(force || metadata.NeedsRead(sample,current,Now)) {
+                if(metadata.NeedsRead(sample,current,Now)) {
                     var meta=await session.TryGetMediaPropertiesAsync();
                     if(disposed || meta==null || string.IsNullOrWhiteSpace(meta.Title))return null;
                     fresh=Track.From(meta.Title,meta.Artist,meta.AlbumTitle);
@@ -142,7 +136,7 @@ namespace AirLyrics
                 // A notification during an asynchronous read invalidates the pair.
                 if(disposed || current!=Volatile.Read(ref revision) ||
                     generation!=Volatile.Read(ref sessions))return null;
-                return (force ? new PlaybackMetadata() : metadata).Apply(sample,fresh,current,Now);
+                return metadata.Apply(sample,fresh,current,Now);
             }
             catch { Reset();throw; }
             finally {
