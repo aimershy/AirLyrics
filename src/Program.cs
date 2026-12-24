@@ -5,7 +5,7 @@ using System.Windows;
 
 [assembly:AssemblyTitle("轻词 · Apple Music 桌面歌词")]
 [assembly:AssemblyProduct("轻词 AirLyrics")]
-[assembly:AssemblyVersion("1.10.2.0")]
+[assembly:AssemblyVersion("1.10.3.0")]
 
 namespace AirLyrics
 {

@@ -2,7 +2,7 @@
 
 Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。日常播放时无需展开侧栏，切歌时自动查找 Apple Music 原版逐字歌词。支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
 
-**[下载 Windows x64 便携版 1.10.2](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.10.2-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.10.3](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.10.3-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -42,6 +42,8 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 3. 如果先显示了其他平台的歌词，轻词仍会留意苹果歌词文件的变化，并定期复查。核实完整的苹果逐字时间后，自动切回原版。关闭「自动校准」也能切换。
 4. 右键菜单顶部显示时间来源。「Apple Music · 逐字时间」表示使用 Apple Music 的逐字时间。若显示其他平台名称，说明时间由该平台提供。
 
+苹果歌词文件标注的总时长有时略长于歌曲。1.10.3 会在确认曲目编号后，额外检查每行和每个字的实际时间。只有逐字时间可靠、所有时间点都在歌曲范围内，且多出的时长不超过 5 秒和歌曲时长的 2% 时，才会采用这一例外。原始逐字时间保持不变。
+
 **原版覆盖范围**　[Windows 媒体会话](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmediaproperties)没有提供歌词字段。[Apple 的歌曲信息](https://developer.apple.com/documentation/musickit/song/haslyrics)可以标明是否有歌词。若苹果没有在本机提供原版同步数据，轻词也没有保存过，就无法保证取得该曲的原版逐字时间。可启用「联网补充歌词」，也可手动导入自己的文件。
 
 ## 首播前缓存原版逐字歌词
@@ -50,7 +52,7 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 - 右键选择「扫描本机原版歌词」可立即复查。右侧数字是轻词保留的原版逐字缓存数量。菜单截图使用示例数据。
 - 扫描不会切歌、打开面板或向网络发送资料库。只有逐行时间的文件和其他平台的补词不计入缓存。苹果临时文件被清理后，轻词仍可使用已保存的副本。
-- 曲目已经关联时可离线读取。第一次遇到未关联的曲目，轻词可在开启「联网补充歌词」时按歌名和歌手查询 Apple 曲目编号，在本机核对专辑、时长与版本。遇到中文歌名搭配英文艺名等情况，轻词会优先按歌手名称的语言选择 Apple 目录，必要时用相同的歌名和歌手再查另一个地区。跨语言核对会检查曲目和艺人编号。同名版本有歧义时会等待更多证据。
+- 曲目已经关联时可离线读取。第一次遇到未关联的曲目，轻词可在开启「联网补充歌词」时按歌名和歌手查询 Apple 曲目编号，在本机核对专辑、时长与版本。遇到中文歌名搭配英文艺名等情况，轻词会优先按歌手名称的语言选择 Apple 目录，必要时用相同的歌名和歌手再查另一个地区。遇到同一首歌收录在多张专辑的情况，其他专辑里的同名歌曲可以帮助核对艺人编号。轻词仍需核实目标版本的歌名、专辑和时长。同名版本有歧义时会等待更多证据。
 - [Apple 资料库接口](https://developer.apple.com/documentation/applemusicapi/get-all-library-songs)提供歌曲信息和有无歌词的标记，未提供逐字歌词正文。仅将歌曲加入资料库不保证歌词文件已写入本机，扫描也无法为本机没有原版文件的歌曲批量下载歌词。
 
 缓存按当前 Windows 用户加密，位于 `%LOCALAPPDATA%\AirLyrics\AppleWords`，最多 4096 首、合计 256 MiB。达到上限后，后台扫描不挤占已有条目，实际播放时可优先替换较早保存的文件。关闭开关会清除轻词的逐字缓存，不影响 Apple Music 的文件或手动导入的歌词。曲目标识的哈希值和 Apple 数字编号单独保存在 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，便于复播核对。该文件不含歌词正文。
@@ -122,10 +124,10 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.10.2-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.10.3-win-x64.zip` 的 SHA-256 为
 
 ```text
-756f20c5f9fa9200e4c9b98fc9122828b8748a1abe8767a837aef0e22d2405a7
+2a44886b5b9d1619596fc86b454c1b5f0fda168b635198fc614093957dac46d8
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。

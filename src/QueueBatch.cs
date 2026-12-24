@@ -216,7 +216,7 @@ namespace AirLyrics
                 token.ThrowIfCancellationRequested();
                 if(!cacheEnabled || wordCache==null)return false;
                 var saved=wordCache.Load(id);
-                return saved?.Id==id && FitsVerified(t,saved) && WordQuality.Credible(saved);
+                return FitsCatalog(t,saved,id) && WordQuality.Credible(saved);
             }
         }
     }

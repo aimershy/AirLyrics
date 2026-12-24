@@ -89,7 +89,7 @@ namespace AirLyrics
     {
         const string Apple = "Apple Music";
         class Entry {
-            public Lyrics Song; public DateTime Written; public long Size; public string Fingerprint; public bool Retained;
+            public Lyrics Song; public DateTime Written; public long Size; public string Fingerprint,CatalogId; public bool Retained;
         }
         readonly Dictionary<string,Entry> index = new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,(DateTime Written,long Size,string Id)> olderIds =
@@ -156,6 +156,24 @@ namespace AirLyrics
                 Math.Abs(song.Lines.Max(l=>l.End)-song.Duration)<1.35;
         }
 
+        // A lyric document can declare the running time of a slightly longer
+        // release. Accept that padding only for the exact Apple recording and
+        // only when all of the original, unscaled cues fit in this track.
+        static bool FitsCatalog(Track t,Lyrics song,string id)
+        {
+            if(string.IsNullOrEmpty(id) || song?.Id!=id)return false;
+            if(FitsVerified(t,song))return true;
+            if(t==null || !(t.Duration>0 && song.Duration>t.Duration &&
+                song.Duration-t.Duration<=Math.Min(5,t.Duration*.02)))return false;
+            bool Inside(double start,double end)=>start>=0 && start<end && end<=t.Duration;
+            return song.Lines.All(l=>Inside(l.Start,l.End) && l.Words.All(w=>Inside(w.Start,w.End))) &&
+                WordQuality.Credible(song);
+        }
+
+        static bool FitsFile(Track t,Entry entry,string expectedId) =>
+            FitsVerified(t,entry.Song) ||
+            (entry.CatalogId==expectedId && FitsCatalog(t,entry.Song,expectedId));
+
         string RememberedId(Track t)
         {
             lock(gate) return AppleLinks().TryGetValue(Preferences.Hash(CacheKey(t)),out var saved)
@@ -166,12 +184,13 @@ namespace AirLyrics
         // A hit based on recency alone in Tentative() never records anything by itself.
         internal void RememberApple(Track t, MatchResult match)
         {
-            if(match?.Source!=Apple || !FitsVerified(t,match.Song) || string.IsNullOrWhiteSpace(t.Title) ||
+            if(match?.Source!=Apple || match.Song==null || t==null || string.IsNullOrWhiteSpace(t.Title) ||
                 !long.TryParse(match.Song.Id,System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture,out long id) || id<=0 ||
                 match.Song.Id!=id.ToString(System.Globalization.CultureInfo.InvariantCulture))return;
             lock(gate) {
-                if(!index.Any(item=>item.Value.Song==match.Song && FitsVerified(t,item.Value.Song) &&
+                if(!index.Any(item=>item.Value.Song==match.Song &&
+                    FitsFile(t,item.Value,match.VerifiedApple ? match.Song.Id : null) &&
                     File.Exists(item.Key)))return;
                 PersistLink(t,id);
             }
@@ -231,12 +250,13 @@ namespace AirLyrics
             foreach(var d in dirs) foreach(var item in Files(d.FullName,token)) yield return item;
         }
 
-        Entry[] Current(Track t, CancellationToken token,string catalogId=null)
+        Entry[] Current(Track t, CancellationToken token,out bool needsId,string catalogId=null)
         {
             lock(gate) {
                 token.ThrowIfCancellationRequested();
                 // Never read unrelated HTTP cache entries. Bound work for very large libraries.
-                string wanted=RememberedId(t)??catalogId;
+                string expectedId=RememberedId(t)??catalogId;
+                string wanted=expectedId;
                 var files = Files(cacheRoot,token).Where(f => f.Length > 10 && f.Length < 4194304)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
                 var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -255,12 +275,13 @@ namespace AirLyrics
                             entry.Written!=file.LastWriteTimeUtc || entry.Size!=file.Length) {
                             if(older && olderBudget--<=0)break;
                             Lyrics song;
+                            string explicitId;
                             using(var reader = new StreamReader(new FileStream(file.FullName,FileMode.Open,FileAccess.Read,
                                 FileShare.ReadWrite|FileShare.Delete), Encoding.UTF8))
-                                song=Lyrics.ParseApple(reader.ReadToEnd());
+                                song=Lyrics.ParseApple(reader.ReadToEnd(),out explicitId);
                             if(older)olderIds[file.FullName]=(file.LastWriteTimeUtc,file.Length,song?.Id);
                             if(song==null || (older && song.Id!=wanted))continue;
-                            entry=index[file.FullName]=new Entry { Song=song, Written=file.LastWriteTimeUtc,Size=file.Length,
+                            entry=index[file.FullName]=new Entry { Song=song, CatalogId=explicitId, Written=file.LastWriteTimeUtc,Size=file.Length,
                                 Fingerprint=Online.Key(string.Join(" ",song.Lines.Select(l=>l.Text))) };
                         }
                         // A previously verified file may disappear before its next play.
@@ -277,7 +298,7 @@ namespace AirLyrics
                         }
                         if(older && entry.Song.Id!=wanted)continue;
                         live.Add(file.FullName);
-                        if(entry.Song.Id==wanted && FitsVerified(t,entry.Song) &&
+                        if(entry.Song.Id==wanted && FitsFile(t,entry,expectedId) &&
                             Complete(new MatchResult(entry.Song,Apple,true)))wanted=null;
                     }
                     catch(OperationCanceledException) {throw;}
@@ -285,7 +306,11 @@ namespace AirLyrics
                 }
                 foreach(var key in index.Keys.Where(k=>!live.Contains(k)).ToArray())index.Remove(key);
                 if(olderIds.Count>files.Length+500)olderIds.Clear();
-                return index.Values.Where(e => FitsVerified(t,e.Song))
+                // A padded document may trigger a catalog lookup. Until its ID is
+                // corroborated it is not eligible for display or transcript matching.
+                needsId=expectedId==null && index.Values.Any(e=>!FitsVerified(t,e.Song) &&
+                    FitsCatalog(t,e.Song,e.CatalogId));
+                return index.Values.Where(e => FitsFile(t,e,expectedId))
                     .OrderBy(e=>Math.Abs(e.Song.Duration-t.Duration)).ThenByDescending(e=>e.Written).ToArray();
             }
         }
@@ -496,7 +521,7 @@ namespace AirLyrics
         // A second transcript can corroborate a local file even when Apple uses
         // a different language for the track title. The caller also checks timing.
         internal MatchResult MatchTranscript(Track t,string[] rows,CancellationToken token,string previousId=null)
-            => MatchTranscript(t,rows,token,previousId,Current(t,token));
+            => MatchTranscript(t,rows,token,previousId,Current(t,token,out _));
 
         static MatchResult MatchTranscript(Track t,string[] rows,CancellationToken token,
             string previousId,Entry[] choices)

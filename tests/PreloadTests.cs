@@ -34,8 +34,69 @@ namespace AirLyrics
             return "{\"results\":["+item+Id+"}"+(ambiguous ? ","+item+"92001050}" : "")+"]}";
         }
 
+        static async Task LongerHeader(string root)
+        {
+            var track=new Track {Title="Synthetic Signal",Artist="Test Voice",Album="Timing Samples",Duration=259};
+            var json=new JavaScriptSerializer();
+            string catalog=json.Serialize(new {results=new[] {
+                new {trackId=92000001,trackName=track.Title,artistName=track.Artist,
+                    collectionName=track.Album,trackTimeMillis=259973}
+            }});
+
+            async Task Verify(string name,bool cachedOnly,bool accept=false,string duration="263.747",
+                string lineEnd="11",string wordEnd="11",string id=Id)
+            {
+                string folder=Path.Combine(root,cachedOnly?"retained":"live",name);
+                string apple=Directory.CreateDirectory(Path.Combine(folder,"apple")).FullName;
+                string file=Path.Combine(apple,"syllable-lyrics-original.json"),links=Path.Combine(folder,"links.json");
+                Sources New()=>new Sources(apple,links,words:new AppleWordCache(Path.Combine(folder,"private")));
+                // Keep the final row in bounds even when an earlier line or word overruns.
+                string ttml=$"<tt><body dur='{duration}s'><p begin='8s' end='{lineEnd}s'>"+
+                    $"<span begin='8s' end='9s'>First</span> <span begin='9.24s' end='{wordEnd}s'>row</span></p>"+
+                    "<p begin='250s' end='252.957s'><span begin='250s' end='251s'>Last</span> "+
+                    "<span begin='251.125s' end='252.957s'>row</span></p></body></tt>";
+                File.WriteAllText(file,json.Serialize(new {data=new[] {
+                    new {id,type="syllable-lyrics",attributes=new {playParams=new {catalogId=id},ttml}}
+                }}));
+                if(cachedOnly) {
+                    Check((await New().Preload(None)).Stored==1,name+" preloaded by ID only");
+                    File.Delete(file);
+                }
+                var src=New();
+                Check(await src.Probe(track,new Sources.NativeLookup(false),null,None)==null &&
+                    !src.BatchSaved(track,None) && !File.Exists(links),name+" cannot guess offline");
+                int queries=0;
+                var lookup=new Sources.NativeLookup(true) {
+                    Search=(t,region,ct)=>{queries++;return Task.FromResult(catalog);},
+                    Fallback=(t,r,ct)=>Task.FromResult(new MatchResult(null,"No fallback"))
+                };
+                var match=await src.Resolve(track,null,true,false,None,lookup);
+                if(!accept) {
+                    Check(match?.Song==null && !src.BatchSaved(track,None) && !File.Exists(links),
+                        name+" cannot bind or advance");
+                    return;
+                }
+                bool Original(MatchResult m)=>Sources.Complete(m) && m.VerifiedApple && m.Song.Id==Id &&
+                    m.Song.Lines.Count==2 && m.Song.Lines[1].Words[1].End==252.957;
+                Check(queries==1 && Original(match) && src.BatchSaved(track,None),name+" verified original");
+                if(!cachedOnly)File.Delete(file);
+                var replay=New();
+                Check(Original(await replay.Resolve(track,null,false,false,None)) && replay.BatchSaved(track,None),
+                    name+" verified offline replay after source removal");
+            }
+
+            foreach(bool cachedOnly in new[]{false,true}) {
+                await Verify("bounded",cachedOnly,accept:true);
+                await Verify("too-long",cachedOnly,duration:"264.001");
+                await Verify("late-line",cachedOnly,lineEnd:"259.001");
+                await Verify("late-word",cachedOnly,wordEnd:"259.001");
+                await Verify("wrong-id",cachedOnly,id:"92000002");
+            }
+        }
+
         static async Task Exercise(string root)
         {
+            await LongerHeader(root);
             var store=new AppleWordCache(Path.Combine(root,"private"));
             var cache=Directory.CreateDirectory(Path.Combine(root,"apple")).FullName;
             var links=Path.Combine(root,"links.json");

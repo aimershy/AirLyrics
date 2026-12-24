@@ -76,28 +76,36 @@ namespace AirLyrics
             return Encoding.UTF8.GetString(await data.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
         }
 
-        static Item[] CatalogRows(Track t,string json)
+        static Item[] CatalogRows(string json)
         {
             var rows=new JavaScriptSerializer {MaxJsonLength=1024*1024,RecursionLimit=12}
                 .Deserialize<Response>(json)?.results;
-            return rows?.Where(x=>x!=null && x.trackId>0 && x.trackTimeMillis>0 &&
-                t.Duration>0 && Math.Abs(x.trackTimeMillis/1000-t.Duration)<1.6).ToArray() ?? Array.Empty<Item>();
+            return rows?.Where(x=>x!=null && x.trackId>0 && x.trackTimeMillis>0).ToArray() ?? Array.Empty<Item>();
         }
 
         internal static string[] CatalogIds(Track t,string json) =>
-            MatchCatalog(t,CatalogRows(t,json),Array.Empty<Item>()).Ids;
+            MatchCatalog(t,CatalogRows(json),Array.Empty<Item>()).Ids;
 
         static (string[] Ids,bool Exact) MatchCatalog(Track t,Item[] first,Item[] second)
         {
             string title=Online.Key(t.Title),artist=Online.Key(t.Artist),album=Online.Key(t.Album);
             if(title=="" || artist=="")return (Array.Empty<string>(),false);
             bool SameAlbum(Item x)=>album!="" && Online.Key(x.collectionName)==album;
-            // A localized title and credit can appear in different storefronts.
-            // Never combine them across recordings or use a name-only alias.
-            bool Matches(Item x,Item[] other) => Online.Key(x.trackName)==title &&
+            bool InTime(Item x)=>t.Duration>0 && Math.Abs(x.trackTimeMillis/1000-t.Duration)<1.6;
+            // A compilation can establish a localized artist credit, but never
+            // supply the track ID or timing of a different album's recording.
+            long Credit(Item[] rows) {
+                var ids=rows.Where(x=>x.artistId>0 && Online.Key(x.artistName)==artist &&
+                    Online.Key(x.trackName)==title).Select(x=>x.artistId).Distinct().Take(2).ToArray();
+                return ids.Length==1 ? ids[0] : 0;
+            }
+            bool Matches(Item x,Item[] other,long credit) => InTime(x) && Online.Key(x.trackName)==title &&
                 (Online.Key(x.artistName)==artist || (SameAlbum(x) && x.artistId>0 &&
-                    other.Any(y=>y.trackId==x.trackId && y.artistId==x.artistId && Online.Key(y.artistName)==artist)));
-            var hits=first.Where(x=>Matches(x,second)).Concat(second.Where(x=>Matches(x,first))).ToArray();
+                    (x.artistId==credit || other.Any(y=>y.trackId==x.trackId && InTime(y) &&
+                        y.artistId==x.artistId && Online.Key(y.artistName)==artist))));
+            long firstCredit=Credit(first),secondCredit=Credit(second);
+            var hits=first.Where(x=>Matches(x,second,secondCredit))
+                .Concat(second.Where(x=>Matches(x,first,firstCredit))).ToArray();
             var exact=hits.Where(SameAlbum).ToArray();
             var ids=(exact.Length>0 ? exact : hits).Select(x=>x.trackId.ToString(CultureInfo.InvariantCulture))
                 .Distinct().ToArray();
@@ -112,7 +120,7 @@ namespace AirLyrics
                 try {
                     var json=await request.Search(t,region,token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    return CatalogRows(t,json);
+                    return CatalogRows(json);
                 } catch {token.ThrowIfCancellationRequested();return Array.Empty<Item>();}
             }
             // The player can show a Chinese title with a Latin artist credit.
@@ -140,7 +148,7 @@ namespace AirLyrics
                     request.ReadId=id;
                     request.ReadRevision=storeRevision;
                     var saved=wordCache.Load(id);
-                    request.Retained=FitsVerified(t,saved) ? saved : null;
+                    request.Retained=FitsCatalog(t,saved,id) ? saved : null;
                 }
                 if(match!=null && request.LastSaved!=native) {
                     request.LastSaved=native;
@@ -177,12 +185,12 @@ namespace AirLyrics
             token.ThrowIfCancellationRequested();
             if(t.Duration<=0 || reference?.Source=="本地文件")return null;
             string saved=RememberedId(t);
-            var choices=Current(t,token,request.Ids?.Length==1 ? request.Ids[0] : null);
+            var choices=Current(t,token,out bool needsId,request.Ids?.Length==1 ? request.Ids[0] : null);
             if(saved!=null)return Verified(t,request,choices,saved,token);
             // A preloaded file can outlive the player's copy. Only at playback,
             // and only with online search enabled, resolve the catalog number
             // from title + artist. No batch uploads or enumeration of private IDs.
-            if(choices.Length==0 && (request.Ids==null ? !request.Online || !HasPrivateWords()
+            if(choices.Length==0 && (request.Ids==null ? !request.Online || (!needsId && !HasPrivateWords())
                     : request.Ids.Length!=1))return null;
 
             if(request.Online && request.Ids==null && !string.IsNullOrWhiteSpace(t.Title) &&
@@ -193,7 +201,7 @@ namespace AirLyrics
                     token.ThrowIfCancellationRequested();
                     request.Ids=ids;
                 } catch {token.ThrowIfCancellationRequested();}
-                choices=Current(t,token,request.Ids.Length==1 ? request.Ids[0] : null);
+                choices=Current(t,token,out _,request.Ids.Length==1 ? request.Ids[0] : null);
             }
             if(request.Ids?.Length>0) {
                 if(request.Ids.Length==1) {

@@ -83,6 +83,43 @@ namespace AirLyrics
                 Check(!(await Sources.FindCatalogIds(track,Lookup(Json(invalid),Json(local)),None)).Any(),
                     "never merge different song, artist or duration evidence");
             }
+            // The US compilations run two and five seconds longer. They can identify
+            // the artist, but only the HK original can supply the recording ID.
+            var collectionA=Row(compilation,track.Title,track.Artist,"精选一",ms:101000);
+            var collectionB=Row(compilation+1,"纸船",track.Artist,"精选二",ms:104000);
+            var compilations=Json(collectionA,collectionB);
+            var localized=Row(original,"纸船","歌者","蓝色",ms:99000);
+            calls="";
+            match=await Sources.FindCatalogIds(track,Lookup(compilations,Json(localized)),None);
+            Check(calls=="ushk" && match.Single()==Id,"artist alias from differently timed compilations");
+            Check(!(await Sources.FindCatalogIds(track,Lookup(compilations,Json()),None)).Any(),
+                "artist evidence alone never selects an out-of-time recording");
+            foreach(var evidence in new[] {
+                Json(Row(compilation,"另一首",track.Artist,"精选一",ms:101000)),
+                Json(Row(compilation,track.Title,"Other Artist","精选一",ms:101000)),
+                Json(collectionA,Row(compilation+1,track.Title,track.Artist,"精选二",artist:43,ms:104000)),
+                Json(new JavaScriptSerializer().Serialize(new {trackId=compilation,trackName=track.Title,
+                    artistName=track.Artist,collectionName="精选一",trackTimeMillis=101000})),
+                Json(Row(compilation,track.Title,track.Artist,"精选一",artist:0,ms:101000))
+            }) {
+                Check(!(await Sources.FindCatalogIds(track,Lookup(evidence,Json(localized)),None)).Any(),
+                    "artist evidence requires the right title, credit and one positive artist ID");
+            }
+            foreach(var candidate in new[] {
+                Row(original,"另一首","歌者","蓝色",ms:99000),
+                Row(original,"纸船","歌者","",ms:99000),
+                Row(original,"纸船","歌者","其他专辑",ms:99000),
+                Row(original,"纸船","歌者","蓝色",artist:43,ms:99000),
+                Row(original,"纸船","歌者","蓝色",artist:0,ms:99000),
+                Row(0,"纸船","歌者","蓝色",ms:99000),
+                Row(original,"纸船","歌者","蓝色",ms:101000)
+            }) {
+                Check(!(await Sources.FindCatalogIds(track,Lookup(compilations,Json(candidate)),None)).Any(),
+                    "localized candidate must independently match title, album, IDs and playback duration");
+            }
+            var noAlbum=new Track {Title=track.Title,Artist=track.Artist,Duration=track.Duration};
+            Check(!(await Sources.FindCatalogIds(noAlbum,Lookup(compilations,Json(localized)),None)).Any(),
+                "a cross-recording artist alias needs the player's album");
             var duplicate=Row(compilation,track.Title,track.Artist,track.Album);
             var ambiguous=Lookup(Json(duplicate,english),Json(local));
             var unlinked=new Sources(Path.Combine(root,"empty"),Path.Combine(root,"ambiguous.json"),words:store);
