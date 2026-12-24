@@ -120,6 +120,7 @@ namespace AirLyrics
             this.linksFile=linksFile;
             this.recentLimit=recentLimit;
             wordCache=words;
+            lineCache=words?.LineStore();
         }
 
         // The persistent index contains only hashed recording keys and numeric Apple IDs.

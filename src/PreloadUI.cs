@@ -49,12 +49,13 @@ namespace AirLyrics
                 var result=await Task.Run(()=>sources.Preload(token,full),token);
                 if(closing || token.IsCancellationRequested || preloadRequest!=request)return;
                 cachedSongs=result.Stored;
-                displayedRevision=sources.StoreRevision;
+                cachedLines=result.StoredLines;
+                displayedRevision=result.Revision;
                 scannedLinks=revision;
                 if(result.Written>0)Interlocked.Exchange(ref cacheChanged,1);
             }
             catch(OperationCanceledException) {}
-            catch {cachedSongs=-1;}
+            catch {cachedSongs=cachedLines=-1;}
             finally {
                 if(preloadRequest==request) {
                     preloadRequest=null;

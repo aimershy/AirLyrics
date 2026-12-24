@@ -37,12 +37,40 @@ namespace AirLyrics
             Press scanButton;
             TextBlock cacheStatus;
 
+            // Prefer the usual right-aligned value. Long translations and large counts
+            // can use a second line without shrinking either label or losing a digit.
+            sealed class CacheSummary : Panel
+            {
+                bool stacked;
+                protected override Size MeasureOverride(Size available)
+                {
+                    foreach(UIElement item in Children)item.Measure(new Size(available.Width,double.PositiveInfinity));
+                    var label=Children[0].DesiredSize;
+                    var counts=Children[1].DesiredSize;
+                    double width=label.Width+12+counts.Width;
+                    stacked=width>available.Width;
+                    return stacked ? new Size(Math.Max(label.Width,counts.Width),label.Height+counts.Height+14)
+                        : new Size(width,Math.Max(LineHeight,Math.Max(label.Height,counts.Height)+10));
+                }
+                protected override Size ArrangeOverride(Size size)
+                {
+                    var label=Children[0].DesiredSize;
+                    var counts=Children[1].DesiredSize;
+                    Children[0].Arrange(new Rect(0,stacked?6:(size.Height-label.Height)/2,label.Width,label.Height));
+                    Children[1].Arrange(new Rect(stacked?0:size.Width-counts.Width,
+                        stacked?size.Height-6-counts.Height:(size.Height-counts.Height)/2,counts.Width,counts.Height));
+                    return size;
+                }
+            }
+
             internal void RefreshAppleCache()
             {
                 if(scanButton==null || done)return;
                 bool enabled=p.CacheAppleWords;
+                string Count(int n)=>n<0?T("统计中…"):n.ToString();
                 string value=!enabled ? T("缓存已关闭") : host.preloading ? T("扫描中…") :
-                    host.cachedSongs<0 ? "—" : string.Format(T("已缓存 {0} 首"),host.cachedSongs);
+                    host.cachedSongs<0 && host.cachedLines<0 ? T("统计中…") :
+                    string.Format(T("逐字 {0} · 逐行 {1}"),Count(host.cachedSongs),Count(host.cachedLines));
                 scanButton.IsEnabled=enabled && !host.preloading;
                 scanButton.Opacity=enabled ? 1 : .45;
                 cacheStatus.Foreground=enabled && host.preloading ? blue : dim;
@@ -93,16 +121,27 @@ namespace AirLyrics
                 Rule(display);display.Children.Add(Toggle("panel",Contrast,T("半透明底色"),()=>p.Panel,v=>p.Panel=v));
 
                 var extra=Group();
-                var appleCache=Toggle("apple-cache",LyricsCache,T("缓存苹果逐字歌词"),
+                var appleCache=Toggle("apple-cache",LyricsCache,T("缓存苹果原版歌词"),
                     ()=>p.CacheAppleWords,v=>{host.SetCacheAppleWords(v);RefreshAppleCache();RefreshBatch();});
-                appleCache.ToolTip=T("仅在本机加密缓存已核实的 Apple Music 逐字歌词。\n关闭后会清除轻词保存的这份缓存。轻词不会操作 Apple Music 界面。");
+                string cacheTip=T("已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空轻词保存的两种缓存。");
+                appleCache.ToolTip=cacheTip;
+                AutomationProperties.SetHelpText(appleCache,cacheTip);
                 extra.Children.Add(appleCache);
                 Rule(extra);
                 string scanTitle=T("扫描本机原版歌词");
+                var scanRow=new DockPanel {Margin=new Thickness(9,0,9,0)};
+                var scanGlyph=Symbol(ScanLyrics,blue,17);
+                scanGlyph.Margin=new Thickness(0,0,9,0);
+                DockTo(scanRow,scanGlyph);
+                var summary=new CacheSummary();
+                var scanLabel=Text(scanTitle,13,blue);
                 cacheStatus=Text("",12,dim);
-                var scanRow=Line(ScanLyrics,scanTitle,cacheStatus,blue);
-                scanButton=ActionButton(scanRow,scanTitle,host.PreloadAppleWords,"apple-scan");
-                string scanTip=T("只扫描 Apple Music 已下载到本机的原版逐字歌词。\n扫描不会联网下载歌词。");
+                scanLabel.TextWrapping=cacheStatus.TextWrapping=TextWrapping.Wrap;
+                scanLabel.TextTrimming=cacheStatus.TextTrimming=TextTrimming.None;
+                summary.Children.Add(scanLabel);summary.Children.Add(cacheStatus);
+                scanRow.Children.Add(summary);
+                scanButton=ActionButton(scanRow,scanTitle,host.PreloadAppleWords,"apple-scan",double.NaN);
+                string scanTip=T("只扫描 Apple Music 已写入本机的原版逐字歌词，不联网下载。\n原版逐行歌词在播放该曲时核实后单独保存。");
                 scanButton.ToolTip=scanTip;
                 ToolTipService.SetShowOnDisabled(scanButton,true);
                 AutomationProperties.SetHelpText(scanButton,scanTip);

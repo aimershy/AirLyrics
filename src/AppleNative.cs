@@ -12,7 +12,7 @@ namespace AirLyrics
 {
     internal sealed partial class Sources
     {
-        readonly AppleWordCache wordCache;
+        readonly AppleWordCache wordCache,lineCache;
         readonly object cacheGate=new object();
         volatile bool cacheEnabled=true;
 
@@ -23,7 +23,10 @@ namespace AirLyrics
                 storeGeneration++;
                 storeRevision++;
                 cacheEnabled=enabled;
-                if(!enabled)wordCache?.Clear();
+                if(!enabled) {
+                    wordCache?.Clear();
+                    lineCache?.Clear();
+                }
             }
         }
 
@@ -148,11 +151,16 @@ namespace AirLyrics
                     request.ReadId=id;
                     request.ReadRevision=storeRevision;
                     var saved=wordCache.Load(id);
+                    if(!FitsCatalog(t,saved,id))saved=lineCache.Load(id);
                     request.Retained=FitsCatalog(t,saved,id) ? saved : null;
                 }
                 if(match!=null && request.LastSaved!=native) {
                     request.LastSaved=native;
                     if(match.WordSync)StoreWords(native);
+                    // Retain only the verified, unmodified document. The overlay may
+                    // subsequently fill in timings from another provider.
+                    else if(request.Retained?.Lines.Any(WordQuality.HasWords)!=true &&
+                        FitsCatalog(t,native,id) && lineCache.Save(id,native))storeRevision++;
                 }
                 if(request.Retained!=null && (match==null ||
                     request.Retained.Lines.Count(WordQuality.HasWords)>match.TimedLines))
@@ -190,7 +198,7 @@ namespace AirLyrics
             // A preloaded file can outlive the player's copy. Only at playback,
             // and only with online search enabled, resolve the catalog number
             // from title + artist. No batch uploads or enumeration of private IDs.
-            if(choices.Length==0 && (request.Ids==null ? !request.Online || (!needsId && !HasPrivateWords())
+            if(choices.Length==0 && (request.Ids==null ? !request.Online || (!needsId && !HasPrivateLyrics())
                     : request.Ids.Length!=1))return null;
 
             if(request.Online && request.Ids==null && !string.IsNullOrWhiteSpace(t.Title) &&

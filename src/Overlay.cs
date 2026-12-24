@@ -24,7 +24,7 @@ namespace AirLyrics
         CancellationTokenSource wordRequest;
         Sources.NativeLookup nativeLookup;
         System.IO.FileSystemWatcher watcher;
-        int cacheChanged,preloadPending,cachedSongs=-1,displayedRevision=-1,scannedLinks=-1;
+        int cacheChanged,preloadPending,cachedSongs=-1,cachedLines=-1,displayedRevision=-1,scannedLinks=-1;
         bool preloading;
         DateTime scanAfter,watchAfter;
         CancellationTokenSource preloadRequest;
@@ -151,7 +151,7 @@ namespace AirLyrics
             lookup?.Cancel();
             preloadRequest?.Cancel();
             preloadRequest=null;
-            cachedSongs=-1;
+            cachedSongs=cachedLines=-1;
             preloading=false;
             menu?.RefreshAppleCache();
             // Serialize rapid off/on toggles so clearing always precedes re-enabling.

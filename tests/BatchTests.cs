@@ -213,6 +213,37 @@ namespace AirLyrics
             Console.WriteLine("PASS paused batch: explicit resume, recheck current song, stop on miss or changed session");
         }
 
+        static void LineOnly()
+        {
+            var run=new QueueBatch(Sample(),0);
+            for(int i=1;i<20;i++) {
+                var action=run.Observe(Sample(),i);
+                Check(action==BatchAction.None || action==BatchAction.Check,"no skip on original line timing");
+                if(action==BatchAction.Check)run.Checked(run.Index,i,SavedLyrics.Line);
+            }
+            Check(run.HasLines && run.Observe(Sample(),20)==BatchAction.Pause && run.Count==0,
+                "saved lines explain the pause but do not count as verified words");
+            run.CommandFinished(true,20.1);
+            run.Observe(Sample(playing:false),20.3);
+            Check(run.HasLines && run.Stage==BatchStage.Paused,"line notice survives pause acknowledgement");
+
+            run=new QueueBatch(Sample(),0);
+            run.Observe(Sample(),1);
+            run.Observe(Sample(),2);
+            run.Checked(run.Index,2,SavedLyrics.Line);
+            int prior=run.Index;
+            run.Invalidate();
+            Check(!run.HasLines && run.Observe(Sample(),3)==BatchAction.Check,"invalidate previous line status");
+            run.Checked(prior,3,SavedLyrics.Line);
+            Check(!run.HasLines && run.Checking,"ignore delayed line proof");
+            run.Checked(run.Index,3,SavedLyrics.Line);
+            Check(run.Observe(Sample(),4)==BatchAction.Check,"recheck for original word upgrade");
+            run.Checked(run.Index,4,SavedLyrics.Word);
+            Check(!run.HasLines && run.Observe(Sample(),4.1)==BatchAction.Next && run.Count==1,
+                "later verified words permit advance");
+            Console.WriteLine("PASS batch: line readback pauses, stale results ignored, upgrade permits next");
+        }
+
         static void Missing()
         {
             var b=new QueueBatch(Sample(),0);
@@ -285,7 +316,7 @@ namespace AirLyrics
 
         internal static void Run()
         {
-            try {Transitions();ProofLifetime();PausedStart();Missing();Proof();SimulatedQueue();}
+            try {Transitions();ProofLifetime();PausedStart();LineOnly();Missing();Proof();SimulatedQueue();}
             catch(Exception e) {Console.WriteLine(e.Message);throw;}
             Console.WriteLine("PASS batch queue: verified cache, pause on miss, stable sessions, stop, no retries or loops");
         }

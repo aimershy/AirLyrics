@@ -35,9 +35,10 @@ namespace AirLyrics
             ["默认字体"]=new[]{"預設字型","Default font","標準フォント"},
             ["搜索本机字体"]=new[]{"搜尋電腦上的字型","Search installed fonts","フォントを検索"},
             ["未找到匹配的字体"]=new[]{"找不到相符的字型","No fonts found","該当するフォントがありません"},
-            ["缓存苹果逐字歌词"]=new[]{"快取蘋果逐字歌詞","Cache Apple lyrics","Apple の同期歌詞を保存"},
+            ["缓存苹果原版歌词"]=new[]{"快取蘋果原版歌詞","Cache Apple Music lyrics","Apple Music の原版歌詞を保存"},
             ["扫描本机原版歌词"]=new[]{"掃描本機原版歌詞","Scan local lyrics","端末の歌詞を検索"},
-            ["已缓存 {0} 首"]=new[]{"已快取 {0} 首","{0} cached","{0} 曲を保存済み"},
+            ["逐字 {0} · 逐行 {1}"]=new[]{"逐字 {0} · 逐行 {1}","Word sync {0} · Line sync {1}","単語同期 {0} · 行同期 {1}"},
+            ["统计中…"]=new[]{"統計中…","Counting…","集計中…"},
             ["扫描中…"]=new[]{"掃描中…","Scanning…","検索中…"},
             ["缓存已关闭"]=new[]{"快取已關閉","Cache off","保存はオフ"},
             ["批量缓存"]=new[]{"批次快取","Cache queue","一括保存"},
@@ -46,8 +47,8 @@ namespace AirLyrics
             ["开始自动切歌"]=new[]{"開始自動切歌","Start auto-advance","自動で曲を進める"},
             ["继续播放并缓存"]=new[]{"繼續播放並快取","Resume & cache","再生を再開して保存"},
             ["取消"]=new[]{"取消","Cancel","キャンセル"},
-            ["请先开启「缓存苹果逐字歌词」。"]=new[]{
-                "請先開啟「快取蘋果逐字歌詞」。","Turn on “Cache Apple lyrics” first.","「Apple の同期歌詞を保存」をオンにしてください。"},
+            ["请先开启「缓存苹果原版歌词」。"]=new[]{
+                "請先開啟「快取蘋果原版歌詞」。","Turn on “Cache Apple Music lyrics” first.","「Apple Music の原版歌詞を保存」をオンにしてください。"},
             ["正在准备本机缓存，请稍候。"]=new[]{
                 "正在準備本機快取，請稍候。","Preparing the local cache…","端末のキャッシュを準備しています。"},
             ["未检测到当前曲目，请先在 Apple Music 播放一首歌。"]=new[]{
@@ -72,22 +73,22 @@ namespace AirLyrics
                 "關閉隨機播放、重複播放和自動播放。","Turn off shuffle, repeat and autoplay.","シャッフル、リピート、自動再生をオフにします。"},
             ["选好要缓存的第一首歌。"]=new[]{
                 "選好要快取的第一首歌。","Select the first song you want to cache.","保存したい最初の曲を選びます。"},
-            ["核实并缓存 Apple Music 原版逐字歌词后，才会切到下一首。"]=new[]{
-                "核實並快取 Apple Music 原版逐字歌詞後，才會切到下一首。",
-                "AirLyrics moves on only after it verifies and saves the original word‑synced lyrics from Apple Music.",
-                "Apple Music オリジナルの単語ごとに同期した歌詞を確認し、保存してから次の曲に進みます。"},
-            ["等待 20 秒或临近曲末仍未核实，轻词会停止批量缓存并尝试暂停。请检查后手动重试。"]=new[]{
-                "等待 20 秒或接近曲末仍未核實，輕詞會停止批次快取並嘗試暫停。請檢查後手動重試。",
-                "If verification takes 20 seconds or the song is about to end, AirLyrics stops caching and tries to pause. Check the song and retry manually.",
-                "20 秒経過後または曲の終了間際までに確認できなければ、一括保存を停止し、曲の一時停止を試みます。確認後に手動で再開してください。"},
-            ["只扫描 Apple Music 已下载到本机的原版逐字歌词。\n扫描不会联网下载歌词。"]=new[]{
-                "只掃描 Apple Music 已下載到本機的原版逐字歌詞。\n掃描不會連網下載歌詞。",
-                "Scans only original word-synced lyrics that Apple Music has\nalready saved on this PC. No lyrics are downloaded.",
-                "Apple Music が端末に保存したオリジナルの単語同期歌詞だけを\n検索します。新たに歌詞をダウンロードすることはありません。"},
-            ["仅在本机加密缓存已核实的 Apple Music 逐字歌词。\n关闭后会清除轻词保存的这份缓存。轻词不会操作 Apple Music 界面。"]=new[]{
-                "僅在本機加密快取已核實的 Apple Music 逐字歌詞。\n關閉後會清除輕詞儲存的這份快取。輕詞不會操作 Apple Music 介面。",
-                "AirLyrics encrypts and caches verified word-synced Apple Music\nlyrics only on this PC. Turning this off clears that cache.\nAirLyrics never controls the Apple Music interface.",
-                "照合済みの Apple Music の単語同期歌詞を暗号化し、\nこの端末にのみ保存します。オフにするとこのキャッシュを削除します。\nAirLyrics が Apple Music の画面を操作することはありません。"},
+            ["只有核实并缓存 Apple Music 原版逐字歌词后才会切歌。原版逐行歌词单独保存，其他平台的补词不算原版。"]=new[]{
+                "只有核實並快取 Apple Music 原版逐字歌詞後才會切歌。原版逐行歌詞會另外儲存，其他平台補充的歌詞不算原版。",
+                "Only verified, cached word sync from Apple Music advances the queue. Line sync is saved separately. Lyrics from other services don’t count.",
+                "Apple Music の単語同期歌詞を確認・保存後に次の曲に進みます。行同期歌詞は別に保存し、他社の歌詞は対象外です。"},
+            ["等待 20 秒或临近曲末仍未核实原版逐字歌词，即使已保存逐行歌词，轻词也会停止批量缓存并尝试暂停。"]=new[]{
+                "等待 20 秒或接近曲末仍未核實原版逐字歌詞，即使已儲存逐行歌詞，輕詞也會停止批次快取並嘗試暫停。",
+                "If word sync is still unverified after 20 seconds or near the end of the song, AirLyrics stops caching and tries to pause, even if line sync is saved.",
+                "20 秒後または曲の終了間際までに単語同期を確認できなければ、行同期歌詞を保存済みでも一括保存を停止し、一時停止を試みます。"},
+            ["只扫描 Apple Music 已写入本机的原版逐字歌词，不联网下载。\n原版逐行歌词在播放该曲时核实后单独保存。"]=new[]{
+                "只掃描 Apple Music 已寫入本機的原版逐字歌詞，不連網下載。\n原版逐行歌詞在播放該曲時核實後另外儲存。",
+                "Scans only local word-synced Apple Music lyrics. No downloads.\nLine-synced lyrics are verified and saved separately during playback.",
+                "Apple Music の端末内の単語同期歌詞だけを検索します。ダウンロードは行いません。\n行同期歌詞は曲の再生時に確認し、別に保存します。"},
+            ["已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空轻词保存的两种缓存。"]=new[]{
+                "已核實的 Apple Music 原版逐字和逐行歌詞分別在本機加密儲存。\n關閉後會清空輕詞儲存的兩種快取。",
+                "AirLyrics stores verified Apple Music lyrics in separate encrypted\ncaches on this PC for word and line sync. Turning this off clears both.",
+                "確認済みの Apple Music の単語同期歌詞と行同期歌詞を別々に暗号化して端末に保存します。\nオフにすると両方のキャッシュを消去します。"},
             ["自动校准"]=new[]{"自動校準","Auto-sync","自動同期"},
             ["切歌时自动对齐，播放中持续纠偏。手动校准仍生效。"]=new[]{
                 "切換歌曲時自動對齊，播放中持續修正時間差。手動校準仍有效。",

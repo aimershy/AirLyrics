@@ -17,6 +17,8 @@ namespace AirLyrics
             const string QueueIcon="M3 5 H21 M3 11 H12 M3 17 H10 M15 11 L22 16 L15 21 Z";
             const string StopIcon="M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M9 9 H15 V15 H9 Z";
             const string BatchNotice="轻词只处理 Apple Music 当前播放队列。每首歌都会实际播放。";
+            const string BatchRules="只有核实并缓存 Apple Music 原版逐字歌词后才会切歌。原版逐行歌词单独保存，其他平台的补词不算原版。";
+            const string BatchTimeout="等待 20 秒或临近曲末仍未核实原版逐字歌词，即使已保存逐行歌词，轻词也会停止批量缓存并尝试暂停。";
             Press batchButton,batchStart;
             TextBlock batchCount,batchMessage,batchHint,batchStartLabel;
             StackPanel batchLines;
@@ -80,7 +82,7 @@ namespace AirLyrics
                 shownEntry=entry;
                 bool resume=entry==BatchStartMode.Resume;
                 string hint=entry switch {
-                    BatchStartMode.CacheOff=>T("请先开启「缓存苹果逐字歌词」。"),
+                    BatchStartMode.CacheOff=>T("请先开启「缓存苹果原版歌词」。"),
                     BatchStartMode.CacheBusy=>T("正在准备本机缓存，请稍候。"),
                     BatchStartMode.NoSession=>T("未检测到当前曲目，请先在 Apple Music 播放一首歌。"),
                     BatchStartMode.NoDuration=>T("正在等待 Apple Music 提供歌曲时长。"),
@@ -176,8 +178,8 @@ namespace AirLyrics
                 var instructions=Box(Ink(Dark?"#10FFFFFF":"#0D0869D6"),12,steps);
                 instructions.Margin=new Thickness(0,12,0,12);
                 body.Children.Add(instructions);
-                body.Children.Add(Paragraph("核实并缓存 Apple Music 原版逐字歌词后，才会切到下一首。",fg));
-                var timeout=Paragraph("等待 20 秒或临近曲末仍未核实，轻词会停止批量缓存并尝试暂停。请检查后手动重试。",dim,12.5);
+                body.Children.Add(Paragraph(BatchRules,fg));
+                var timeout=Paragraph(BatchTimeout,dim,12.5);
                 timeout.Margin=new Thickness(0,7,0,0);
                 body.Children.Add(timeout);
                 var details=new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,

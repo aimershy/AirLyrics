@@ -13,7 +13,7 @@ namespace AirLyrics
     {
         internal sealed class PreloadResult
         {
-            internal int Files,Eligible,Written,Stored;
+            internal int Files,Eligible,Written,Stored,StoredLines,Revision;
         }
 
         // Independent of the current track. Never use a lyric resource ID, a file
@@ -35,18 +35,28 @@ namespace AirLyrics
             lock(cacheGate)return cacheEnabled && wordCache!=null ? wordCache.Count() : 0;
         }
 
-        bool HasPrivateWords()
+        internal int LineCount()
         {
-            lock(cacheGate)return cacheEnabled && wordCache!=null && wordCache.Any();
+            lock(cacheGate)return cacheEnabled && lineCache!=null ? lineCache.Count() : 0;
+        }
+
+        bool HasPrivateLyrics()
+        {
+            lock(cacheGate)return cacheEnabled && wordCache!=null && (wordCache.Any() || lineCache.Any());
         }
 
         // All writes are serialized with Clear. A new entry invalidates negative
         // lookups (a song may already be playing when the batch reaches it).
         bool StoreWords(Lyrics song,bool preloading=false)
         {
-            if(!cacheEnabled || wordCache==null || !wordCache.Save(song.Id,song,preloading))return false;
-            storeRevision++;
-            return true;
+            if(!cacheEnabled || wordCache==null)return false;
+            bool written=wordCache.Save(song.Id,song,preloading);
+            // Retire the line copy only after the same ID can be read back as
+            // usable original word timing, including after an interrupted upgrade.
+            bool retired=lineCache.Contains(song.Id) && WordQuality.Credible(wordCache.Load(song.Id)) &&
+                lineCache.Remove(song.Id);
+            if(written || retired)storeRevision++;
+            return written;
         }
 
         internal async Task<PreloadResult> Preload(CancellationToken token,bool full=true)
@@ -116,7 +126,11 @@ namespace AirLyrics
                 }
                 result.Eligible=eligible.Count;
                 result.Written=written.Count;
-                result.Stored=WordCount();
+                lock(cacheGate) {
+                    result.Stored=WordCount();
+                    result.StoredLines=LineCount();
+                    result.Revision=storeRevision;
+                }
                 return result;
             }
             finally {scanLock.Release();}

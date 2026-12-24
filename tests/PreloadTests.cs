@@ -94,9 +94,72 @@ namespace AirLyrics
             }
         }
 
+        static async Task LineOriginals(string root,bool upgrade)
+        {
+            // These releases differ only in album and Apple ID, not in duration.
+            const string other="92000002";
+            var alternate=new Track {Title=Song.Title,Artist=Song.Artist,Album="Alternate",Duration=Song.Duration};
+            object Row(string id,Track t)=>new {trackId=long.Parse(id),trackName=t.Title,
+                artistName=t.Artist,collectionName=t.Album,trackTimeMillis=120000};
+            string catalog=new JavaScriptSerializer().Serialize(new {results=new[]{Row(other,alternate),Row(Id,Song)}});
+            Sources.NativeLookup Lookup()=>new Sources.NativeLookup(true) {
+                Search=(t,region,ct)=>Task.FromResult(catalog),
+                Fallback=(t,r,ct)=>throw new Exception("Unexpected fallback for verified Apple original")
+            };
+            string apple=Directory.CreateDirectory(Path.Combine(root,"apple")).FullName;
+            string lines=Path.Combine(apple,"ttmlLyrics-lines.json"),words=Path.Combine(apple,"syllable-lyrics-words.json");
+            Sources New()=>new Sources(apple,Path.Combine(root,"links.json"),
+                words:new AppleWordCache(Path.Combine(root,"private")));
+            bool LineOnly(MatchResult m)=>m?.VerifiedApple==true && m.Song.Id==Id && !m.WordSync &&
+                m.Song.Lines.Count==1 && m.Song.Lines[0].Text=="Line only" && m.Song.Lines[0].Start==8;
+            bool Timed(MatchResult m,string id)=>m?.VerifiedApple==true && m.Song.Id==id && m.WordSync &&
+                m.Song.Lines[0].Words[1].Start==9.24;
+
+            var src=New();
+            File.WriteAllText(lines,Demo(Id,timed:false));
+            Check((await src.Preload(None)).Stored==0 && src.LineCount()==0 && src.WordCount()==0,
+                "startup scan does not retain unverified line-only files");
+            File.WriteAllText(words,Demo(other));
+            Check(LineOnly(await src.Resolve(Song,null,true,false,None,Lookup())) &&
+                Timed(await src.Resolve(alternate,null,true,false,None,Lookup()),other),
+                "exact album selects each original even when the other release has words");
+            File.Delete(lines);
+            File.Delete(words);
+
+            var replay=New();
+            Check(Timed(await replay.Resolve(alternate,null,false,false,None),other) &&
+                LineOnly(await replay.Resolve(Song,null,false,false,None)) &&
+                replay.LineCount()==1 && replay.WordCount()==1,"two distinct offline originals after restart");
+            Check(replay.BatchCache(Song,None)==SavedLyrics.Line && !replay.BatchSaved(Song,None) &&
+                replay.BatchCache(alternate,None)==SavedLyrics.Word && replay.BatchSaved(alternate,None),
+                "only the word-timed edition can advance the queue");
+
+            if(upgrade) {
+                File.WriteAllText(words,Demo(Id).Replace("Test","Line").Replace("timing","only"));
+                Check(Timed(await replay.Resolve(Song,null,false,false,None),Id) &&
+                    replay.BatchSaved(Song,None),"a live word-timed original replaces lines of the same ID");
+                File.Delete(words);
+                replay=New();
+                Check(Timed(await replay.Resolve(Song,null,false,false,None),Id) &&
+                    Timed(await replay.Resolve(alternate,null,false,false,None),other) &&
+                    replay.LineCount()==0 && replay.WordCount()==2 &&
+                    replay.BatchCache(Song,None)==SavedLyrics.Word,"persist upgrades without duplicate counts");
+            }
+
+            replay.SetWordCache(false);
+            var cleared=New();
+            Check(cleared.LineCount()==0 && cleared.WordCount()==0 &&
+                cleared.BatchCache(Song,None)==SavedLyrics.None && cleared.BatchCache(alternate,None)==SavedLyrics.None &&
+                (await cleared.Resolve(Song,null,false,false,None)).Song==null &&
+                (await cleared.Resolve(alternate,null,false,false,None)).Song==null,
+                "disabling retention removes both kinds of original from disk");
+        }
+
         static async Task Exercise(string root)
         {
             await LongerHeader(root);
+            await LineOriginals(Path.Combine(root,"mixed"),false);
+            await LineOriginals(Path.Combine(root,"upgrade"),true);
             var store=new AppleWordCache(Path.Combine(root,"private"));
             var cache=Directory.CreateDirectory(Path.Combine(root,"apple")).FullName;
             var links=Path.Combine(root,"links.json");

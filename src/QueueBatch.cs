@@ -4,6 +4,7 @@ using System.Threading;
 
 namespace AirLyrics
 {
+    internal enum SavedLyrics { None, Line, Word }
     internal enum BatchAction { None, Check, Next, Pause, Resume }
     internal enum BatchStartMode {
         CacheOff, CacheBusy, NoSession, NoDuration, Modes, ManualPlay, Ready, Resume, Busy
@@ -24,7 +25,8 @@ namespace AirLyrics
         Track current;
         double started,stable,probeAt,commandAt,lastSample;
         int samples;
-        bool confirmed;
+        SavedLyrics proof;
+        internal bool HasLines=>proof==SavedLyrics.Line;
         internal int Count {get;private set;}
         internal BatchStage Stage {get;private set;}
         internal bool Active=>Stage==BatchStage.ReadyToResume || Stage==BatchStage.SendingResume ||
@@ -84,7 +86,7 @@ namespace AirLyrics
         internal void Invalidate()
         {
             if(Stage!=BatchStage.Waiting)return;
-            Index++;Checking=false;confirmed=false;
+            Index++;Checking=false;proof=SavedLyrics.None;
         }
 
         internal BatchAction Observe(Track sample,double now)
@@ -152,7 +154,7 @@ namespace AirLyrics
             samples++;
             bool valid=sample.Duration>0 && !string.IsNullOrWhiteSpace(sample.Title);
             bool nearEnd=valid && sample.Duration-sample.Position<=Math.Max(3,3*sample.Rate);
-            if(confirmed && valid && samples>=2 && now-stable>=1.5) {
+            if(proof==SavedLyrics.Word && valid && samples>=2 && now-stable>=1.5) {
                 Checking=false;Count++;
                 if(!sample.CanSkip)Stop(BatchStage.End);
                 else if(Count>=4096)Stop(BatchStage.Limit);
@@ -175,10 +177,13 @@ namespace AirLyrics
             return BatchAction.None;
         }
 
-        internal void Checked(int index,double now,bool saved=false)
+        internal void Checked(int index,double now,bool saved=false) =>
+            Checked(index,now,saved ? SavedLyrics.Word : SavedLyrics.None);
+
+        internal void Checked(int index,double now,SavedLyrics saved)
         {
             if(!Checking || index!=Index || Stage!=BatchStage.Waiting)return;
-            confirmed=saved;
+            proof=saved;
             Checking=false;
             probeAt=now+.85;
         }
@@ -205,18 +210,21 @@ namespace AirLyrics
         // A line shown by the overlay could come from an import or a provider.
         // For automatic advancement require a known recording, the matching ID
         // and actual usable word timing read back from the private cache.
-        internal bool BatchSaved(Track t,CancellationToken token)
+        internal bool BatchSaved(Track t,CancellationToken token) => BatchCache(t,token)==SavedLyrics.Word;
+
+        internal SavedLyrics BatchCache(Track t,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if(t==null || t.Duration<=0 || string.IsNullOrWhiteSpace(t.Title) ||
-                string.IsNullOrWhiteSpace(t.Artist))return false;
+                string.IsNullOrWhiteSpace(t.Artist))return SavedLyrics.None;
             string id=RememberedId(t);
-            if(string.IsNullOrEmpty(id))return false;
+            if(string.IsNullOrEmpty(id))return SavedLyrics.None;
             lock(cacheGate) {
                 token.ThrowIfCancellationRequested();
-                if(!cacheEnabled || wordCache==null)return false;
+                if(!cacheEnabled || wordCache==null)return SavedLyrics.None;
                 var saved=wordCache.Load(id);
-                return FitsCatalog(t,saved,id) && WordQuality.Credible(saved);
+                if(FitsCatalog(t,saved,id) && WordQuality.Credible(saved))return SavedLyrics.Word;
+                return FitsCatalog(t,lineCache.Load(id),id) ? SavedLyrics.Line : SavedLyrics.None;
             }
         }
     }

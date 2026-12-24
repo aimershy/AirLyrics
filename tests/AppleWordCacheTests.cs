@@ -26,6 +26,60 @@ namespace AirLyrics
             return song;
         }
 
+        static void CheckLineStore(string folder)
+        {
+            const string id="8123456789",other="8123456790";
+            Lyrics Lines(string key) {
+                var song=Example(key,true);
+                foreach(var line in song.Lines)line.Words.Clear();
+                return song;
+            }
+            var words=new AppleWordCache(folder);
+            var lines=words.LineStore();
+            Check(!lines.Any() && !lines.Remove(id) && !lines.Remove("..\\neighbor") &&
+                !lines.Save(id,Example(id)) && !lines.Save(id,Lines(other)) && !words.Save(id,Lines(id)),
+                "separate acceptance rules and exact IDs");
+            foreach(var corrupt in new Action<Lyrics>[] {
+                t=>t.Lines.Clear(),t=>t.Lines[0].Text=" ",t=>t.Lines[1].Start=0,
+                t=>t.Lines[0].End=double.NaN,t=>t.Duration=0,t=>t.Lines[0].Text=new string('a',16385),
+                t=>t.Lines[0].Words.Add(new Word {Index=0,Length=1,Start=1,End=2})
+            }) {
+                var song=Lines(id);
+                corrupt(song);
+                Check(!lines.Save(id,song),"invalid line timing, text or mixed word data");
+            }
+            Check(lines.Save(id,Lines(id),preloading:true) && lines.Count()==1 && !words.Any() &&
+                !words.Contains(id) && words.Load(id)==null,"line backfill never counts as words");
+            var sub=Directory.GetDirectories(folder).Single();
+            var linePath=Directory.GetFiles(sub).Single();
+            var bytes=File.ReadAllBytes(linePath);
+            var loaded=new AppleWordCache(folder).LineStore().Load(id);
+            Check(loaded?.Lines.Count==2 && loaded.Lines[0].Words.Count==0 &&
+                loaded.Lines[0].Translation=="计时样本" && loaded.Lines[1].Start==6 &&
+                !Encoding.UTF8.GetString(bytes).Contains("Timing probe") &&
+                !lines.Save(id,Lines(id)) && File.ReadAllBytes(linePath).SequenceEqual(bytes),
+                "encrypted line-only round trip and unchanged duplicate");
+            Check(words.Save(id,Example(id)) && words.Count()==1 && lines.Count()==1,
+                "same ID can coexist during an upgrade");
+            var wordPath=Directory.GetFiles(folder,"apple-words-v1-*.bin").Single(p=>
+                p.EndsWith(Preferences.Hash(id)+".bin",StringComparison.Ordinal));
+            var wordBytes=File.ReadAllBytes(wordPath);
+            File.WriteAllBytes(linePath,wordBytes);
+            File.WriteAllBytes(wordPath,bytes);
+            Check(lines.Load(id)==null && words.Load(id)==null,"reject cross-store ciphertext");
+            File.WriteAllBytes(linePath,bytes);
+            File.WriteAllBytes(wordPath,wordBytes);
+            Check(lines.Save(other,Lines(other)) && lines.Count()==2 && !lines.Remove("0"+id) &&
+                lines.Remove(id) && !lines.Remove(id) && !lines.Contains(id) && lines.Count()==1 &&
+                lines.Load(other)!=null && words.Load(id)!=null,"remove only the upgraded line entry");
+            words.Clear();
+            Check(!words.Any() && lines.Load(other)!=null,"word cleanup preserves lines");
+            Check(words.Save(other,Example(other)),"word entry before line cleanup");
+            lines.Clear();
+            Check(!lines.Any() && words.Load(other)!=null && words.Remove(other) && words.Count()==0,
+                "line cleanup preserves words and word removal updates the index");
+        }
+
         public static void Run()
         {
             const string id="8123456789",other="8123456790",third="8123456791";
@@ -115,10 +169,16 @@ namespace AirLyrics
                 small.Clear();
                 Check(Directory.GetFiles(folder).Single()==unrelated && File.ReadAllText(unrelated)=="preserve" &&
                     File.ReadAllText(neighbor)=="untouched","clear only owned files");
-                Console.WriteLine("PASS encrypted Apple word cache, validation, upgrades, quotas and scoped cleanup");
+                CheckLineStore(folder);
+                Console.WriteLine("PASS encrypted Apple word and line caches, validation, quotas and scoped cleanup");
             }
             finally {
                 if(Directory.Exists(folder)) {
+                    var lines=Path.Combine(folder,"lines");
+                    if(Directory.Exists(lines)) {
+                        foreach(var file in Directory.GetFiles(lines))File.Delete(file);
+                        Directory.Delete(lines);
+                    }
                     foreach(var file in Directory.GetFiles(folder))File.Delete(file);
                     Directory.Delete(folder);
                 }

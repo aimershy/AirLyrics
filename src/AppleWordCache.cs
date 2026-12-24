@@ -15,9 +15,10 @@ namespace AirLyrics
     internal sealed class AppleWordCache
     {
         const int MaxFile=1024*1024, MaxSongs=4096, MaxTotal=256*1024*1024;
-        const string Prefix="apple-words-v1-";
-        static readonly Regex Owned=new Regex(@"\A"+Prefix+@"[0-9A-F]{32}\.bin(?:\.[0-9a-f]{32}\.tmp)?\z");
-        readonly string folder;
+        const int MaxLineSongs=1024, MaxLineTotal=32*1024*1024;
+        readonly string folder,prefix;
+        readonly bool lineOnly;
+        readonly Regex owned;
         readonly int maxSongs,maxBytes;
         // Sources serializes access. Build the oldest-first index once per directory
         // generation so a full store still takes O(log n) work per insertion.
@@ -27,30 +28,42 @@ namespace AirLyrics
 
         internal AppleWordCache(string folder) : this(folder,MaxSongs,MaxTotal) {}
 
-        internal AppleWordCache(string folder,int maxSongs,int maxBytes)
+        internal AppleWordCache(string folder,int maxSongs,int maxBytes) : this(folder,maxSongs,maxBytes,false) {}
+
+        AppleWordCache(string folder,int maxSongs,int maxBytes,bool lineOnly)
         {
             this.folder=folder;
+            this.lineOnly=lineOnly;
+            prefix=lineOnly ? "apple-lines-v1-" : "apple-words-v1-";
+            owned=new Regex(@"\A"+prefix+@"[0-9A-F]{32}\.bin(?:\.[0-9a-f]{32}\.tmp)?\z");
             this.maxSongs=Math.Max(1,Math.Min(maxSongs,MaxSongs));
             this.maxBytes=Math.Max(1,Math.Min(maxBytes,MaxTotal));
         }
+
+        // Line-only originals have their own quota, namespace and DPAPI entropy.
+        // A word cache may be cleared independently without traversing this folder.
+        internal AppleWordCache LineStore() => lineOnly ? this :
+            new AppleWordCache(folder,MaxLineSongs,MaxLineTotal,true);
 
         static bool ValidId(string id) => id!=null && id.Length<=19 &&
             long.TryParse(id,NumberStyles.None,CultureInfo.InvariantCulture,out long number) &&
             number>0 && id==number.ToString(CultureInfo.InvariantCulture);
 
-        static byte[] Entropy(string id) => Encoding.UTF8.GetBytes("AirLyrics/"+Prefix+id);
+        byte[] Entropy(string id) => Encoding.UTF8.GetBytes("AirLyrics/"+prefix+id);
         static JavaScriptSerializer Serializer() => new JavaScriptSerializer {
             MaxJsonLength=MaxFile,RecursionLimit=10
         };
 
-        static bool Valid(string id,Lyrics song)
+        bool Valid(string id,Lyrics song)
         {
             if(song?.Id!=id || !(song.Duration>0 && song.Duration<=86400) ||
-                song.Lines==null || song.Lines.Count>20000)return false;
+                song.Lines==null || song.Lines.Count==0 || song.Lines.Count>20000)return false;
             double start=0;
             foreach(var line in song.Lines) {
                 if(line==null || string.IsNullOrEmpty(line.Text) || line.Words==null ||
                     !(line.Start>=start && line.End>line.Start && line.End<=86400))return false;
+                if(lineOnly && (line.Words.Count!=0 || string.IsNullOrWhiteSpace(line.Text) ||
+                    line.Text.Length>16384 || line.Translation?.Length>16384))return false;
                 start=line.Start;
                 double onset=0;
                 int next=0;
@@ -62,11 +75,11 @@ namespace AirLyrics
                     next=word.Index+word.Length;
                 }
             }
-            return song.Lines.Any(WordQuality.HasWords);
+            return lineOnly || song.Lines.Any(WordQuality.HasWords);
         }
 
-        static (int Timed,int Words,int Translated) Quality(Lyrics song) =>
-            (song.Lines.Count(WordQuality.HasWords),song.Lines.Sum(l=>l.Words.Count),
+        (int Timed,int Words,int Translated) Quality(Lyrics song) =>
+            (lineOnly ? song.Lines.Count : song.Lines.Count(WordQuality.HasWords),song.Lines.Sum(l=>l.Words.Count),
                 song.Lines.Count(l=>!string.IsNullOrWhiteSpace(l.Translation)));
 
         // Reject junctions in the entire path, including an existing parent of a new directory.
@@ -75,6 +88,7 @@ namespace AirLyrics
             if(string.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder))return null;
             var dir=new DirectoryInfo(folder);
             if(dir.Parent==null || dir.FullName.StartsWith(@"\\",StringComparison.Ordinal))return null;
+            if(lineOnly)dir=new DirectoryInfo(Path.Combine(dir.FullName,"lines"));
             for(var part=dir;part!=null;part=part.Parent) {
                 try {
                     if((File.GetAttributes(part.FullName)&(FileAttributes.Directory|FileAttributes.ReparsePoint))
@@ -87,15 +101,15 @@ namespace AirLyrics
             return dir;
         }
 
-        static string PathFor(DirectoryInfo dir,string id) =>
-            Path.Combine(dir.FullName,Prefix+Preferences.Hash(id)+".bin");
+        string PathFor(DirectoryInfo dir,string id) =>
+            Path.Combine(dir.FullName,prefix+Preferences.Hash(id)+".bin");
 
         static bool Regular(string path) =>
             (File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))==0;
 
-        static IEnumerable<FileInfo> Files(DirectoryInfo dir,bool includeTemps=false) =>
-            dir.EnumerateFiles(Prefix+"*").Where(f=>(includeTemps || f.Extension==".bin") &&
-                Owned.IsMatch(f.Name) && !f.Attributes.HasFlag(FileAttributes.ReparsePoint));
+        IEnumerable<FileInfo> Files(DirectoryInfo dir,bool includeTemps=false) =>
+            dir.EnumerateFiles(prefix+"*").Where(f=>(includeTemps || f.Extension==".bin") &&
+                owned.IsMatch(f.Name) && !f.Attributes.HasFlag(FileAttributes.ReparsePoint));
 
         static (DateTime Written,string Path,long Size) Item(FileInfo file) =>
             (file.LastWriteTimeUtc,file.FullName,file.Length);
@@ -149,7 +163,7 @@ namespace AirLyrics
             catch {return false;}
         }
 
-        static Lyrics Read(string path,string id)
+        Lyrics Read(string path,string id)
         {
             using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
             if(input.Length<=0 || input.Length>MaxFile)return null;
@@ -241,6 +255,27 @@ namespace AirLyrics
                 total+=bytes.Length;
                 dir.Refresh();
                 changed=dir.LastWriteTimeUtc;
+                return true;
+            }
+            catch {entries=null;return false;}
+        }
+
+        internal bool Remove(string id)
+        {
+            try {
+                if(!ValidId(id))return false;
+                var dir=Folder(false);
+                if(dir==null)return false;
+                var file=new FileInfo(PathFor(dir,id));
+                if(!file.Exists || !Regular(file.FullName) || file.IsReadOnly)return false;
+                var entry=Item(file);
+                bool indexed=entries!=null && dir.LastWriteTimeUtc==changed;
+                file.Delete();
+                if(indexed && entries.Remove(entry)) {
+                    total-=entry.Size;
+                    dir.Refresh();
+                    changed=dir.LastWriteTimeUtc;
+                } else entries=null;
                 return true;
             }
             catch {entries=null;return false;}

@@ -31,6 +31,8 @@ namespace AirLyrics
                         return BatchText("未确认恢复，请手动播放后重试","未確認恢復，請手動播放後重試",
                             "Play manually and try again","手動で再生してから再試行");
                     case BatchStage.Waiting:
+                        if(batch.HasLines)return string.Format(BatchText("已存逐行，等逐字 · {0} 秒","已存逐行，等逐字 · {0} 秒",
+                            "Lines saved · waiting {0}s","行を保存済み · 単語を待機 {0} 秒"),batch.Remaining(BatchTime));
                         return string.Format(BatchText("等待原版 · {0} 秒","等待原版 · {0} 秒",
                             "Checking · {0}s","原版を確認中 · {0} 秒"),batch.Remaining(BatchTime));
                     case BatchStage.SendingNext:
@@ -40,8 +42,12 @@ namespace AirLyrics
                     case BatchStage.AwaitingPause:
                         return BatchText("正在暂停","正在暫停","Pausing","一時停止中");
                     case BatchStage.Paused:
+                        if(batch.HasLines)return BatchText("已存逐行，已暂停","已存逐行，已暫停",
+                            "Lines saved · paused","行を保存済み · 一時停止");
                         return BatchText("未确认原版，已暂停","未確認原版，已暫停","Unverified · paused","未確認のため一時停止");
                     case BatchStage.NoPause:
+                        if(batch.HasLines)return BatchText("已存逐行，请手动暂停","已存逐行，請手動暫停",
+                            "Lines saved · pause manually","行を保存済み · 手動で一時停止");
                         return BatchText("已停止，请手动暂停","已停止，請手動暫停","Stopped · pause manually","終了 · 手動で一時停止");
                     case BatchStage.Changed:
                         return BatchText("曲目改变，已停止","曲目改變，已停止","Track changed · stopped","曲が変わったため終了");
@@ -112,25 +118,26 @@ namespace AirLyrics
         {
             int index=run.Index;
             var request=nativeLookup;
-            bool saved=false;
+            var saved=SavedLyrics.None;
             bool manual=result?.Source=="本地文件" && !loading && !checking;
             try {
                 using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lookup.Token);
                 var ct=linked.Token;
-                var ok=await Task.Run(async ()=>{
-                    if(sources.BatchSaved(t,ct))return true;
+                var proof=await Task.Run(async ()=>{
+                    var status=sources.BatchCache(t,ct);
+                    if(status==SavedLyrics.Word)return status;
                     // Manual imports override the display but never authorize Next.
                     // Regular tracks already have a native lookup running in Fetch.
                     if(manual && request!=null) {
                         await sources.Probe(t,request,null,ct).ConfigureAwait(false);
-                        return sources.BatchSaved(t,ct);
+                        return sources.BatchCache(t,ct);
                     }
-                    return false;
+                    return status;
                 },ct);
-                saved=ok && !ct.IsCancellationRequested && run==batch && request==nativeLookup &&
+                if(!ct.IsCancellationRequested && run==batch && request==nativeLookup &&
                     track!=null && Sources.CacheKey(t)==Sources.CacheKey(track) &&
                     t.SessionId==track.SessionId && t.MediaRevision==track.MediaRevision &&
-                    t.SessionRevision==track.SessionRevision;
+                    t.SessionRevision==track.SessionRevision)saved=proof;
             }
             catch { /* An incomplete write cannot authorize Next. */ }
             finally {if(run==batch)run.Checked(index,BatchTime,saved);}
