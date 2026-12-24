@@ -247,7 +247,19 @@ namespace AirLyrics
                         new BatchMiss(new Track {Title="晚风来信",Artist="林间",Album="城市现场",Duration=273}),
                         new BatchMiss(new Track {Title="星光以北",Artist="许舟",Album="返航",Duration=229})
                     };
-                    host.SetBatchReport(fixture);
+                    // Reconstruct the list in another session with a matched
+                    // intermediate recording. Do not touch a real media player.
+                    var previous=host.track;
+                    var savedRoute=new BatchRoute(711);
+                    for(int i=0;i<fixture.Length;i++) {
+                        var t=fixture[i].Recording();t.SessionId=711;
+                        savedRoute.Record(t);
+                        if(i<fixture.Length-1)savedRoute.Record(new Track {Title="Between "+i,
+                            Artist="Sample",Album="Demo",Duration=190,SessionId=711});
+                    }
+                    host.SetBatchReport(fixture,savedRoute);
+                    if(host.lastRoute?.Count!=7 || host.lastRoute==savedRoute)
+                        throw new Exception("queue order must be detached before display");
                     RefreshReport(host.reportPending);
                     Layout();
                     var report=All(sheet).OfType<ReportList>().Single();
@@ -261,19 +273,30 @@ namespace AirLyrics
                         string.IsNullOrEmpty(retryHint.Text) || retryHint.Text.Contains("20"))
                         throw new Exception("retry from a saved report must not promise playback "+code);
                     string offline=retryHint.Text;
+                    if(!routeStatus.Text.Contains("7") || shownSlot!=-1)
+                        throw new Exception("saved queue count without location");
                     if(k==0)RenderMenu("batch-retry-local");
                     PaintRetry(BatchStartMode.Busy);
                     if(retryButton.IsEnabled)throw new Exception("busy retry");
+                    host.track=fixture[3].Recording();
+                    host.track.SessionId=712;host.track.CanPrevious=true;
+                    host.track.Paused=host.track.CanPlay=true;
                     PaintRetry(BatchStartMode.Resume);
                     string resumeCopy=retryHint.Text;
                     if(!retryButton.IsEnabled || !resumeCopy.Contains("20") || resumeCopy==offline)
                         throw new Exception("retry must explain resuming "+code);
+                    host.track=new Track {Title="Between 1",Artist="Sample",Album="Demo",Duration=190,
+                        SessionId=712,CanPrevious=true,CanSkip=true,Playing=true};
                     PaintRetry(BatchStartMode.Ready);Layout();
+                    if(shownSlot!=3 || shownSession!=712 || !routeStatus.Text.Contains("4") ||
+                        !routeStatus.Text.Contains("7") || !host.lastRoute.Available(host.track,fixture))
+                        throw new Exception("matched queue progress "+code);
                     if(!retryButton.IsEnabled || retryHint.Text==resumeCopy || !retryHint.Text.Contains("20") ||
                         AutomationProperties.GetHelpText(retryButton)!=retryHint.Text ||
                         retryButton.ActualHeight<34 || retryButton.ActualWidth<150)
                         throw new Exception("retry controls "+code);
                     if(k==0)RenderMenu("batch-report");
+                    host.track=previous;
                     Click("batch-retry");
                     if(host.BatchActive || sheet.Visibility!=Visibility.Visible || retryHint.Text!=offline)
                         throw new Exception("stale playback mode must consume the click safely");
@@ -385,6 +408,7 @@ namespace AirLyrics
                 host.menu=this;
                 host.FinishBatch();Layout();
                 if(host.lastMisses.Length!=1 || host.BatchFailed!=1 || host.BatchCount!=0 ||
+                    host.lastRoute?.Count!=1 || host.lastRoute.Plan(sample,host.lastMisses)!=null ||
                     host.reportPending || sheet.Visibility!=Visibility.Visible ||
                     !All(sheet).OfType<TextBlock>().Any(t=>t.Text==sample.Title))
                     throw new Exception("end-of-run list in open settings");
@@ -408,7 +432,8 @@ namespace AirLyrics
                 local.Rematched(items[1],SavedLyrics.Word);
                 local.Rematched(items[2],SavedLyrics.Line);
                 host.FinishBatch();
-                if(host.BatchActive || host.lastMisses.Length!=0 || host.reportPending || host.BatchCount!=2)
+                if(host.BatchActive || host.lastMisses.Length!=0 || host.lastRoute!=null ||
+                    host.reportPending || host.BatchCount!=2)
                     throw new Exception("successful retry clears report");
                 host.batch=null;host.noticeUntil=DateTime.MinValue;
                 Console.WriteLine("PASS retry completion and cancellation keep missed and unattempted songs");

@@ -18,9 +18,11 @@ namespace AirLyrics
             StackPanel reportRow;
             TextBlock reportCount;
             Button retryButton;
-            TextBlock retryHint;
+            TextBlock retryHint,routeStatus;
             BatchMiss[] retryItems;
             BatchStartMode? shownRetry;
+            int shownSlot;
+            long shownSession;
             bool shownOnline;
             string ReportTitle=>host.BatchText("未缓存歌曲","未快取歌曲","Uncached songs","未保存の曲");
             string ReportSize=>string.Format(host.BatchText("{0} 首","{0} 首","{0}","{0} 曲"),host.lastMisses.Length);
@@ -70,9 +72,24 @@ namespace AirLyrics
 
             void PaintRetry(BatchStartMode entry)
             {
-                if(!RetryOpen || retryButton.IsPressed || (shownRetry==entry && shownOnline==p.OnlineEnabled))return;
+                if(!RetryOpen || retryButton.IsPressed)return;
+                var route=host.lastRoute;
+                bool canMove=entry==BatchStartMode.Ready || entry==BatchStartMode.Resume;
+                int slot=canMove ? route?.Position(host.track)??-1 : -1;
+                long session=canMove ? host.track?.SessionId??0 : 0;
+                if(shownRetry==entry && shownOnline==p.OnlineEnabled &&
+                    shownSlot==slot && shownSession==session)return;
                 shownRetry=entry;
                 shownOnline=p.OnlineEnabled;
+                shownSlot=slot;
+                shownSession=session;
+                routeStatus.Foreground=slot>=0 ? blue : dim;
+                routeStatus.Text=route==null ? host.BatchText("最近一批 · 按播放顺序","最近一批 · 依播放順序",
+                    "Last batch · Queue order","直近の一括保存 · 再生順") :
+                    slot<0 ? string.Format(host.BatchText("原队列已保存 · {0} 首","原佇列已儲存 · {0} 首",
+                        "Saved queue · {0} tracks","保存済みのキュー · {0} 曲"),route.Count) :
+                    string.Format(host.BatchText("已定位 · 第 {0} / {1} 首","已定位 · 第 {0} / {1} 首",
+                        "Matched · {0} of {1}","曲を確認 · {0} / {1}"),slot+1,route.Count);
                 bool enabled=entry!=BatchStartMode.CacheOff && entry!=BatchStartMode.CacheBusy &&
                     entry!=BatchStartMode.Busy;
                 string hint=entry switch {
@@ -89,6 +106,16 @@ namespace AirLyrics
                         "請先開啟 Apple Music 歌詞面板。重試會繼續播放，沿原佇列自動切歌，每首最多等 20 秒。",
                         "Open the Apple Music lyrics panel. Playback will resume and advance in the original queue. Each retry waits up to 20 seconds.",
                         "Apple Music の歌詞パネルを開いてください。元のキューで再生を再開し、自動で次の曲に進みます。各曲の待ち時間は最長 20 秒です。"),
+                    BatchStartMode.Modes when route!=null=>host.BatchText(
+                        "请关闭随机和循环播放，再回到原列表。当前只重试本机歌词，不切歌。",
+                        "請關閉隨機和循環播放，再回到原列表。目前只重試本機歌詞，不切歌。",
+                        "Turn off shuffle and repeat in the original queue. For now, retry only checks local lyrics.",
+                        "元のキューでシャッフルとリピートをオフにしてください。現在は曲を切り替えず端末内の歌詞だけ確認します。"),
+                    _ when route!=null=>host.BatchText(
+                        "当前只重试本机歌词，不切歌。要自动切歌，请在 Apple Music 原播放列表中播放清单里的任意一首。",
+                        "目前只重試本機歌詞，不切歌。若要自動切歌，請在 Apple Music 原播放列表中播放清單裡的任一首。",
+                        "Retry checks local lyrics without changing playback. To enable auto-skip, play a song listed here from the original Apple Music queue.",
+                        "現在は端末内の歌詞だけ確認します。自動で曲を切り替えるには、元のキューから一覧の曲を1曲再生してください。"),
                     _=>host.BatchText(
                         "无法定位原队列。只重新匹配本机的 Apple Music 原版歌词，不切歌。",
                         "無法定位原佇列。只重新比對本機的 Apple Music 原版歌詞，不切歌。",
@@ -118,7 +145,9 @@ namespace AirLyrics
                 button=ActionButton(face,title,()=>{
                     if(!RetryOpen || button!=retryButton || !button.IsEnabled || !shownRetry.HasValue)return;
                     var shown=shownRetry.Value;
-                    if(!ReferenceEquals(items,host.lastMisses) || host.BatchActive || !p.CacheAppleWords ||
+                    bool stale=shownSlot>=0 && (shownSession!=host.track?.SessionId ||
+                        shownSlot!=host.lastRoute?.Position(host.track));
+                    if(stale || !ReferenceEquals(items,host.lastMisses) || host.BatchActive || !p.CacheAppleWords ||
                         shownOnline!=p.OnlineEnabled || shown!=host.RetryEntry) {
                         RefreshRetry();
                         return;
@@ -194,8 +223,11 @@ namespace AirLyrics
                 DockTo(panel,head,Dock.Top);
                 var summary=new DockPanel {Margin=new Thickness(1,12,3,9)};
                 DockTo(summary,Text(ReportSize,12,dim,true),Dock.Right);
-                summary.Children.Add(Text(host.BatchText("最近一批 · 按播放顺序","最近一批 · 依播放順序",
-                    "Last batch · Queue order","直近の一括保存 · 再生順"),12,dim));
+                routeStatus=Text("",12,dim,true);
+                routeStatus.Tag="batch-queue-position";
+                routeStatus.TextWrapping=TextWrapping.Wrap;
+                routeStatus.TextTrimming=TextTrimming.None;
+                summary.Children.Add(routeStatus);
                 DockTo(panel,summary,Dock.Top);
                 var list=new ReportList {
                     Tag="batch-report-list",RowFor=i=>ReportItem(items[i],i,items.Length),

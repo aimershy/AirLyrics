@@ -3,21 +3,60 @@ using System.Collections.Generic;
 
 namespace AirLyrics
 {
-    // Media controls expose adjacent tracks, not a seek-by-song operation.
-    // Keep this short-lived route in memory only. An old report remains useful
-    // for disk matching but never authorizes a blind trip through another queue.
+    // Persist only the ordered recording fingerprints. Playback sessions and
+    // commands are short-lived: a restored route has no authority to send one.
     internal sealed class BatchRoute
     {
         readonly long session;
+        readonly bool frozen;
         readonly Dictionary<string,int> positions=new Dictionary<string,int>(StringComparer.Ordinal);
         readonly List<string> order=new List<string>();
         string latestTrack;
         internal BatchRoute(long session) {this.session=session;}
 
+        BatchRoute(long session,BatchRoute saved)
+        {
+            this.session=session;
+            frozen=true;
+            order=saved.order;
+            positions=saved.positions;
+        }
+
+        internal int Count=>order.Count;
+        internal static string Fingerprint(Track t)=>Preferences.Hash(Sources.CacheKey(t));
+        internal string[] Snapshot()=>order.ToArray();
+
+        internal static BatchRoute Restore(string[] keys,BatchMiss[] items)
+        {
+            if(!BatchReportStore.ValidOrder(keys,items))return null;
+            var saved=new BatchRoute(0);
+            foreach(var key in keys) {
+                saved.positions.Add(key,saved.order.Count);
+                saved.order.Add(key);
+            }
+            return saved;
+        }
+
+        // Bind only on an explicit retry. Even if a new process reuses the
+        // previous process's session number, it gets a new playback plan.
+        internal BatchRoute Bind(Track sample,BatchMiss[] items)
+        {
+            if(session!=0 || !Available(sample,items) || !BatchReportStore.ValidOrder(order,items))return null;
+            return new BatchRoute(sample.SessionId,this);
+        }
+
+        internal int Position(Track sample)
+        {
+            if(sample==null || sample.SessionId<=0 || (session!=0 && sample.SessionId!=session) ||
+                !(sample.Duration>0 && sample.Duration<=86400) || string.IsNullOrWhiteSpace(sample.Title))return -1;
+            return positions.TryGetValue(Fingerprint(sample),out int at) ? at : -1;
+        }
+
         internal void Record(Track sample)
         {
-            string key=Sources.CacheKey(sample);
-            if(sample.SessionId!=session || positions.ContainsKey(key))return;
+            if(frozen || session<=0 || sample.SessionId!=session)return;
+            string key=Fingerprint(sample);
+            if(positions.ContainsKey(key))return;
             // The duration can settle just after the first stable poll. This
             // is a correction of one slot, not an extra track in the queue.
             if(latestTrack==sample.Key) {
@@ -32,10 +71,12 @@ namespace AirLyrics
 
         internal bool Available(Track sample,BatchMiss[] items)
         {
-            if(sample==null || session<=0 || sample.SessionId!=session || items.Length==0 ||
-                !positions.TryGetValue(Sources.CacheKey(sample),out int here) ||
-                !positions.TryGetValue(items[0].Key,out int first) ||
-                !positions.TryGetValue(items[items.Length-1].Key,out int last))return false;
+            int here=Position(sample);
+            if(here<0 || items==null || items.Length==0 || items.Length>Count)return false;
+            var mode=QueueBatch.Entry(sample,true,true,false);
+            if((mode!=BatchStartMode.Ready && mode!=BatchStartMode.Resume) ||
+                !positions.TryGetValue(items[0].Fingerprint,out int first) ||
+                !positions.TryGetValue(items[items.Length-1].Fingerprint,out int last))return false;
             return (first>=here || sample.CanPrevious) && (last<=here || sample.CanSkip);
         }
 
@@ -43,13 +84,13 @@ namespace AirLyrics
         // one turn. Crossing a song twice does not give it a second attempt.
         internal Queue<(BatchAction Action,string Key)> Plan(Track sample,BatchMiss[] items)
         {
-            if(!Available(sample,items))return null;
+            if(session<=0 || !Available(sample,items))return null;
             int last=-1;
             foreach(var item in items) {
-                if(!positions.TryGetValue(item.Key,out int at) || at<=last)return null;
+                if(!positions.TryGetValue(item.Fingerprint,out int at) || at<=last)return null;
                 last=at;
             }
-            int first=positions[items[0].Key],cursor=positions[Sources.CacheKey(sample)];
+            int first=positions[items[0].Fingerprint],cursor=Position(sample);
             bool left=Math.Abs(cursor-first)<=Math.Abs(cursor-last);
             var steps=new Queue<(BatchAction,string)>();
             void Visit(int end) {

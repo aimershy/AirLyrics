@@ -74,7 +74,7 @@ namespace AirLyrics
             string url="https://itunes.apple.com/search?country="+region+
                 "&entity=song&limit=35&term="+Uri.EscapeDataString(t.Title+" "+t.Artist);
             using var req=new HttpRequestMessage(HttpMethod.Get,url);
-            req.Headers.UserAgent.ParseAdd("AirLyrics/1.12");
+            req.Headers.UserAgent.ParseAdd("AirLyrics/1.13");
             using var data=await client.SendAsync(req,token).ConfigureAwait(false);
             data.EnsureSuccessStatusCode();
             return Encoding.UTF8.GetString(await data.Content.ReadAsByteArrayAsync().ConfigureAwait(false));

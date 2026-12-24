@@ -90,10 +90,10 @@ namespace AirLyrics
                 "只掃描 Apple Music 已寫入本機的原版逐字歌詞，不連網下載。\n原版逐行歌詞在播放該曲時核實後另外儲存。",
                 "Scans only local word-synced Apple Music lyrics. No downloads.\nLine-synced lyrics are verified and saved separately during playback.",
                 "Apple Music の端末内の単語同期歌詞だけを検索します。ダウンロードは行いません。\n行同期歌詞は曲の再生時に確認し、別に保存します。"},
-            ["已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空两种缓存和未缓存歌曲清单。"]=new[]{
-                "已核實的 Apple Music 原版逐字和逐行歌詞分別在本機加密儲存。\n關閉後會清空兩種快取和未快取歌曲清單。",
-                "AirLyrics stores verified Apple Music lyrics in separate encrypted\ncaches on this PC for word and line sync. Turning this off clears both caches and the uncached songs list.",
-                "確認済みの Apple Music の単語同期歌詞と行同期歌詞を別々に暗号化して端末に保存します。\nオフにすると両方のキャッシュと未保存の曲の一覧を消去します。"},
+            ["已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空两种缓存、未缓存歌曲清单和队列记录。"]=new[]{
+                "已核實的 Apple Music 原版逐字和逐行歌詞分別在本機加密儲存。\n關閉後會清空兩種快取、未快取歌曲清單和佇列記錄。",
+                "AirLyrics stores verified Apple Music lyrics in separate encrypted\ncaches on this PC for word and line sync. Turning this off clears both caches, the uncached songs list and the saved queue.",
+                "確認済みの Apple Music の単語同期歌詞と行同期歌詞を別々に暗号化して端末に保存します。\nオフにすると両方のキャッシュ、未保存の曲の一覧、保存したキューの記録を消去します。"},
             ["自动校准"]=new[]{"自動校準","Auto-sync","自動同期"},
             ["切歌时自动对齐，播放中持续纠偏。手动校准仍生效。"]=new[]{
                 "切換歌曲時自動對齊，播放中持續修正時間差。手動校準仍有效。",

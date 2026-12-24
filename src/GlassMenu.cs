@@ -123,7 +123,7 @@ namespace AirLyrics
                 var extra=Group();
                 var appleCache=Toggle("apple-cache",LyricsCache,T("缓存苹果原版歌词"),
                     ()=>p.CacheAppleWords,v=>{host.SetCacheAppleWords(v);RefreshAppleCache();RefreshBatch();});
-                string cacheTip=T("已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空两种缓存和未缓存歌曲清单。");
+                string cacheTip=T("已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空两种缓存、未缓存歌曲清单和队列记录。");
                 appleCache.ToolTip=cacheTip;
                 AutomationProperties.SetHelpText(appleCache,cacheTip);
                 extra.Children.Add(appleCache);

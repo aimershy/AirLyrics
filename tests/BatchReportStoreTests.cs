@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace AirLyrics
@@ -10,6 +11,82 @@ namespace AirLyrics
         static void Check(bool ok,string reason)
         {
             if(!ok)throw new Exception("Batch report: "+reason);
+        }
+
+        static void CheckOrder(string root,string path,BatchMiss first,BatchMiss next)
+        {
+            var store=new BatchReportStore(root);
+            var items=new[]{first,next};
+            var entropy=Encoding.UTF8.GetBytes("AirLyrics/batch-misses-v1");
+            void Seal(byte[] data)=>File.WriteAllBytes(path,
+                ProtectedData.Protect(data,entropy,DataProtectionScope.CurrentUser));
+            void Empty(string reason) {
+                var report=store.LoadReport();
+                Check(report.Items.Length==0 && report.Order.Length==0,reason);
+            }
+            // An independent v1 fixture has no order, marker or session.
+            using(var old=new MemoryStream()) {
+                using(var writer=new BinaryWriter(old,Encoding.UTF8,true)) {
+                    writer.Write((ushort)1);
+                    foreach(string text in new[]{first.Title,first.Artist,first.Album}) {
+                        var bytes=Encoding.UTF8.GetBytes(text);
+                        writer.Write((ushort)bytes.Length);
+                        writer.Write(bytes);
+                    }
+                    writer.Write(first.Duration);
+                }
+                Seal(old.ToArray());
+            }
+            var legacy=store.LoadReport();
+            Check(legacy.Items.Single().Key==first.Key && legacy.Order.Length==0 &&
+                !BatchReportStore.ValidOrder(legacy.Order,legacy.Items),"v1 restores only the report");
+
+            var other=new Track {Title="Do not store this title",Artist="Other artist",Album="Private album",
+                Duration=77.125,SessionId=4511,Position=22,Playing=true};
+            string a=Preferences.Hash(first.Key),b=Preferences.Hash(next.Key),
+                middle=Preferences.Hash(Sources.CacheKey(other));
+            var order=new[]{a,middle,b};
+            Check(store.Save(items,order),"atomic ordered report");
+            var restart=new BatchReportStore(root);
+            var current=restart.LoadReport();
+            Check(current.Order.SequenceEqual(order) && current.Items.Select(x=>x.Key).SequenceEqual(items.Select(x=>x.Key)) &&
+                restart.Load().Length==2,"restore ordered report after restart");
+            var original=File.ReadAllBytes(path);
+            var plain=ProtectedData.Unprotect(original,entropy,DataProtectionScope.CurrentUser);
+            Check(!Encoding.UTF8.GetString(plain).Contains(other.Title) &&
+                !Encoding.UTF8.GetString(original).Contains(middle),"only encrypted digests for successful songs");
+
+            foreach(var invalid in new[] {
+                new[]{b,middle,a},new[]{a,middle},new[]{a,middle,middle,b},new[]{a,null,b},
+                new[]{a,new string('a',32),b},new[]{a,new string('G',32),b},new[]{a,"1234",b}
+            }) {
+                Check(!BatchReportStore.ValidOrder(invalid,items) && !store.Save(items,invalid),
+                    "reject wrong order, missing targets, duplicates and invalid digests");
+            }
+            Check(!store.Save(new[]{first,first},order) && File.ReadAllBytes(path).SequenceEqual(original),
+                "invalid updates keep the previous encrypted report");
+            // Reject a well-protected but semantically invalid payload on read too.
+            Encoding.ASCII.GetBytes(b).CopyTo(plain,plain.Length-96);
+            Encoding.ASCII.GetBytes(a).CopyTo(plain,plain.Length-32);
+            Seal(plain);
+            Empty("reversed targets cannot authorize replay");
+            Seal(plain.Take(plain.Length-1).ToArray());
+            Empty("truncated order");
+            original[original.Length-1]^=1;
+            File.WriteAllBytes(path,original);
+            Empty("damaged ordered report");
+
+            var full=Enumerable.Range(1,4096).Select(i=>i.ToString("X32")).ToArray();
+            full[0]=a;full[4095]=b;
+            Check(store.Save(items,full) && restart.LoadReport().Order.SequenceEqual(full) &&
+                !store.Save(items,full.Concat(new[]{middle}).ToArray()) &&
+                restart.LoadReport().Order.SequenceEqual(full),"queue size limit and failed replacement");
+            Check(store.Save(items,Array.Empty<string>()) && restart.LoadReport().Order.Length==0 &&
+                store.Save(items,order) && store.Save(items) && restart.LoadReport().Order.Length==0,
+                "a list-only update cannot inherit stale order");
+            Check(store.Save(items,order) && store.Save(Array.Empty<BatchMiss>(),order) && !File.Exists(path),
+                "no misses removes the whole report");
+            Empty("absent report returns two empty arrays");
         }
 
         public static void Run()
@@ -70,7 +147,8 @@ namespace AirLyrics
                 Check(store.Save(new[]{next}) && store.Clear() && !File.Exists(path) &&
                     File.ReadAllText(neighbor)=="unchanged" && File.ReadAllText(other)=="unrelated",
                     "scoped removal preserves unrelated settings and files");
-                Console.WriteLine("PASS encrypted batch report, limits, replacement, corruption and scoped cleanup");
+                CheckOrder(root,path,first,next);
+                Console.WriteLine("PASS encrypted batch report, legacy and ordered restart, limits and scoped cleanup");
             }
             finally {
                 if(Directory.Exists(root)) {

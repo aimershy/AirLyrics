@@ -39,6 +39,8 @@ namespace AirLyrics
         Track current;
         double started,stable,probeAt,commandAt,lastSample;
         int samples;
+        int savedProgress;
+        double nextSave;
         SavedLyrics proof;
         internal bool AutoSkip {get;}
         internal IReadOnlyList<BatchMiss> Missed {get;}
@@ -52,6 +54,16 @@ namespace AirLyrics
         internal bool FinalCheck {get;private set;}
         internal int Index {get;private set;}
         internal int Remaining(double now)=>(int)Math.Ceiling(Math.Max(0,WaitSeconds-(now-started)));
+
+        internal bool ShouldSave(double now)
+        {
+            if(!Active || missed.Count==0 || now<nextSave)return false;
+            int progress=Retry ? Count : Route.Count+missed.Count;
+            if(progress==savedProgress)return false;
+            savedProgress=progress;
+            nextSave=now+15;
+            return true;
+        }
 
         internal static BatchStartMode Entry(Track sample,bool enabled,bool cacheReady,bool busy)
         {
@@ -228,7 +240,7 @@ namespace AirLyrics
                     if(now-commandAt>=3)Stop(BatchStage.Stalled);
                 } else if(sample.Key!=current.Key) {
                     if(!Retry)Begin(sample,now);
-                    else if(Sources.CacheKey(sample)==steps.Peek().Key && !sample.Paused) {
+                    else if(BatchRoute.Fingerprint(sample)==steps.Peek().Key && !sample.Paused) {
                         steps.Dequeue();
                         Begin(sample,now);
                     }

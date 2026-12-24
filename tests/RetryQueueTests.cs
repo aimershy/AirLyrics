@@ -1,9 +1,11 @@
 using System;
+using System.IO;
+using System.Linq;
 
 namespace AirLyrics
 {
-    // All time, queue transitions, transport acknowledgements and cache reads
-    // are synthetic. Nothing here opens a media session or a cache directory.
+    // All playback and lyric readbacks are synthetic. Only the restart test
+    // writes a report, in its own temporary directory.
     internal static class RetryQueueTests
     {
         const long Session=41;
@@ -13,9 +15,9 @@ namespace AirLyrics
             if(!ok)throw new Exception("Retry queue: "+reason);
         }
 
-        static Track Song(string title,double now=0,double position=8)=>new Track {
+        static Track Song(string title,double now=0,double position=8,long session=Session)=>new Track {
             Title=title,Artist="Test artist",Album="Test release",Duration=210,Position=position,
-            Playing=true,CanPrevious=true,CanSkip=true,CanPause=true,SessionId=Session,
+            Playing=true,CanPrevious=true,CanSkip=true,CanPause=true,SessionId=session,
             SessionRevision=3,MediaRevision=7,ReadAt=100+now,Updated=Epoch.AddSeconds(now)
         };
 
@@ -33,11 +35,13 @@ namespace AirLyrics
 
         // A null result denotes a transit track. It must never trigger a cache
         // check or be counted, even on the return trip over a failed target.
-        static void Visit(QueueBatch run,ref double now,string title,BatchAction expected,SavedLyrics? result=null)
+        static void Visit(QueueBatch run,ref double now,string title,BatchAction expected,SavedLyrics? result=null,
+            long session=Session)
         {
+            Track Sample(double at)=>Song(title,at,session:session);
             if(run.Stage==BatchStage.AwaitingTrack) {
                 now++;
-                Check(run.Observe(Song(title,now),now)==BatchAction.None,"arrival cannot issue another command");
+                Check(run.Observe(Sample(now),now)==BatchAction.None,"arrival cannot issue another command");
             }
             Check(run.Stage==BatchStage.Waiting && run.Passing==!result.HasValue && !run.FinalCheck,
                 "expected route position "+title);
@@ -45,7 +49,7 @@ namespace AirLyrics
             int seconds=!result.HasValue ? 2 : result==SavedLyrics.Word ? 3 : 21;
             for(int i=1;i<=seconds;i++) {
                 now++;
-                var action=run.Observe(Song(title,now),now);
+                var action=run.Observe(Sample(now),now);
                 if(i==seconds) {
                     Check(action==expected,"unexpected action at "+title);
                     break;
@@ -62,7 +66,7 @@ namespace AirLyrics
                 return;
             }
             Check(run.GoingBack==(expected==BatchAction.Previous) &&
-                run.Observe(Song(title,now+.1),now+.1)==BatchAction.None,"one outstanding move at "+title);
+                run.Observe(Sample(now+.1),now+.1)==BatchAction.None,"one outstanding move at "+title);
             run.CommandFinished(true,now+.2);
             Check(run.Stage==BatchStage.AwaitingTrack,"wait for the requested neighbor");
         }
@@ -180,7 +184,7 @@ namespace AirLyrics
             Check(run.Stage==BatchStage.Stalled && run.Attempts==0,"a missing acknowledgment preserves the report");
         }
 
-        static void FromCompletedQueue()
+        static QueueBatch CompletedQueue()
         {
             // Use the trail collected during a normal run. Do not manufacture
             // the sequence for this test. The player is paused on the last song.
@@ -199,6 +203,12 @@ namespace AirLyrics
                 }
             }
             Check(first.Stage==BatchStage.End && first.Missed.Count==2 && first.Count==1,"initial failures");
+            return first;
+        }
+
+        static void FromCompletedQueue()
+        {
+            var first=CompletedQueue();
             var list=new[]{first.Missed[0],first.Missed[1]};
             Track Paused() {
                 var t=Song("C");
@@ -208,7 +218,7 @@ namespace AirLyrics
             var retry=new QueueBatch(Paused(),0,BatchStartMode.Resume,retry:list,route:first.Route);
             Check(retry.Observe(Paused(),.4)==BatchAction.Resume,"resume at queue end");
             retry.CommandFinished(true,.6);
-            now=1;
+            double now=1;
             Check(retry.Observe(Song("C"),now)==BatchAction.None,"wait for playback");
             Visit(retry,ref now,"C",BatchAction.Previous,SavedLyrics.Line);
             Visit(retry,ref now,"B",BatchAction.Previous);
@@ -222,9 +232,127 @@ namespace AirLyrics
             Console.WriteLine("PASS original batch to paused retry, confirmed neighbors, line and word readback");
         }
 
+        static void RestartedQueue()
+        {
+            string folder=Path.Combine(Path.GetTempPath(),"airlyrics-retry-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try {
+                var first=CompletedQueue();
+                string[] order=first.Route.Snapshot();
+                Check(order.Length==3 && order.Distinct().Count()==3 && order.All(x=>!x.Contains("\n")) &&
+                    new BatchReportStore(folder).Save(first.Missed.ToArray(),order),
+                    "save all three visited positions, including the successful middle track");
+
+                Track Paused(string title,long session,double at=0) {
+                    var t=Song(title,at,session:session);
+                    t.Playing=t.CanPause=false;
+                    t.Paused=t.CanPlay=true;
+                    t.CanSkip=title!="C";
+                    return t;
+                }
+
+                QueueBatch Restart(string title,long session,params string[] expectedMisses) {
+                    var report=new BatchReportStore(folder).LoadReport();
+                    Check(report.Items.Select(x=>x.Title).SequenceEqual(expectedMisses) &&
+                        report.Order.SequenceEqual(order),"reload only outstanding items and the original full order");
+                    var route=BatchRoute.Restore(report.Order,report.Items);
+                    var start=Paused(title,session);
+                    Check(route!=null && route.Available(start,report.Items) &&
+                        route.Plan(start,report.Items)==null && route.Plan(Paused(title,Session),report.Items)==null &&
+                        first.Route.Plan(start,report.Items)==null,
+                        "a matching recording alone never grants control of a new session");
+                    var idle=new QueueBatch(start,0,BatchStartMode.Resume,retry:report.Items,route:route);
+                    Check(!idle.Active && idle.Observe(start,.4)==BatchAction.None &&
+                        idle.Missed.Count==report.Items.Length,"loading a detached route cannot resume playback");
+                    foreach(var change in new Action<Track>[] {
+                        t=>t.SessionId=0,t=>t.Title="Unknown",t=>t.Artist="Other",t=>t.Album="Alternate",
+                        t=>t.Duration+=.08,t=>t.CanPrevious=false
+                    }) {
+                        var invalid=Paused(title,session);change(invalid);
+                        Check(!route.Available(invalid,report.Items) && route.Bind(invalid,report.Items)==null,
+                            "reject an unavailable direction or mismatched anchor");
+                    }
+                    if(title=="B") {
+                        var noForward=Paused(title,session);noForward.CanSkip=false;
+                        Check(!route.Available(noForward,report.Items) && route.Bind(noForward,report.Items)==null,
+                            "a turnaround requires both directions");
+                    }
+                    // Simulate the explicit retry click only after the startup checks.
+                    var bound=route.Bind(start,report.Items);
+                    Check(bound!=null && bound.Plan(start,report.Items)!=null &&
+                        bound.Plan(Paused(title,session+1),report.Items)==null,"bind one fresh session only");
+                    var run=new QueueBatch(start,0,BatchStartMode.Resume,retry:report.Items,route:bound);
+                    Check(run.Observe(Paused(title,session,.4),.4)==BatchAction.Resume &&
+                        run.Observe(Paused(title,session,.5),.5)==BatchAction.None,"one explicit resume");
+                    run.CommandFinished(true,.6);
+                    Check(run.Observe(Song(title,1,session:session),1)==BatchAction.None &&
+                        run.Stage==BatchStage.Waiting,"confirm resumed recording before navigation");
+                    return run;
+                }
+
+                // A known song in the wrong slot is not the expected neighbor.
+                var wrong=Restart("B",Session+1,"A","C");
+                double now=1;
+                Visit(wrong,ref now,"B",BatchAction.Previous,session:Session+1);
+                now+=2.5;
+                Check(wrong.Observe(Song("C",now,session:Session+1),now)==BatchAction.None &&
+                    wrong.Stage==BatchStage.Changed && wrong.Attempts==0 && wrong.Missed.Count==2,
+                    "changed queue order blocks further commands and retains both targets");
+
+                var retry=Restart("B",Session+2,"A","C");
+                now=1;
+                Visit(retry,ref now,"B",BatchAction.Previous,session:Session+2);
+                Visit(retry,ref now,"A",BatchAction.Next,SavedLyrics.None,Session+2);
+                Visit(retry,ref now,"B",BatchAction.Next,session:Session+2);
+                Visit(retry,ref now,"C",BatchAction.None,SavedLyrics.Word,Session+2);
+                Check(retry.Count==1 && retry.Missed.Count==1 && retry.Missed[0].Title=="A" &&
+                    new BatchReportStore(folder).Save(retry.Missed.ToArray(),retry.Route.Snapshot()),
+                    "save the remaining target after the middle start and turnaround");
+
+                retry=Restart("C",Session+3,"A");
+                now=1;
+                Visit(retry,ref now,"C",BatchAction.Previous,session:Session+3);
+                Visit(retry,ref now,"B",BatchAction.Previous,session:Session+3);
+                Visit(retry,ref now,"A",BatchAction.None,SavedLyrics.Line,Session+3);
+                Check(retry.Total==1 && retry.Attempts==1 && retry.Count==1 && retry.Missed.Count==0,
+                    "reverse from the paused end without retrying previously successful recordings");
+                Console.WriteLine("PASS saved queue across restarts, explicit session binding, partial completion and wrong order guard");
+            }
+            finally {Directory.Delete(folder,true);}
+        }
+
+        static void Checkpoints()
+        {
+            var run=new QueueBatch(Song("A"),0,autoSkip:true);
+            for(int i=1;i<=20;i++) {
+                if(run.Observe(Song("A",i),i)==BatchAction.Check)run.Checked(run.Index,i,SavedLyrics.None);
+                Check(!run.ShouldSave(i),"do not save a pending item");
+            }
+            Check(run.Observe(Song("A",20.5),20.5)==BatchAction.Next && run.ShouldSave(20.5) &&
+                !run.ShouldSave(20.6) && run.Route.Snapshot().Single()==run.Missed.Single().Fingerprint,
+                "first miss checkpoints the correct recording before navigation");
+            run.CommandFinished(true,20.7);
+            for(int i=21;i<=37;i++) {
+                run.Observe(Song("B",i),i);
+                Check(run.ShouldSave(i)==(i==36),"bounded checkpoint while waiting for a later song");
+            }
+            var route=BatchRoute.Restore(run.Route.Snapshot(),run.Missed.ToArray());
+            Check(route.Position(Song("B",session:Session+5))==1,"checkpoint includes the current settled song");
+            run.Stop();
+            Check(!run.ShouldSave(60),"no checkpoint after stop");
+            var targets=Targets("D","E","F");
+            run=new QueueBatch(targets);
+            Check(!run.ShouldSave(1),"retry must not overwrite the original on startup");
+            run.Rematched(targets[0],SavedLyrics.Line);
+            Check(run.ShouldSave(2) && !run.ShouldSave(20) && run.Missed.Count==2,"only new successes change retry checkpoint");
+            Console.WriteLine("PASS bounded queue checkpoints during caching and retry");
+        }
+
         internal static void Run()
         {
             FromCompletedQueue();
+            RestartedQueue();
+            Checkpoints();
             Routes();
             Boundaries();
             PreviousRestart();

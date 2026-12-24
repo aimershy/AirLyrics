@@ -25,25 +25,48 @@ namespace AirLyrics
             if(ephemeral)return;
             if(!prefs.CacheAppleWords) {SetBatchReport(Array.Empty<BatchMiss>());return;}
             var revision=reportWrite;
-            var saved=await Task.Run(reportStore.Load);
+            var saved=await Task.Run(()=>{
+                var report=reportStore.LoadReport();
+                return (report.Items,Route:BatchRoute.Restore(report.Order,report.Items));
+            });
             if(closing || revision!=reportWrite || !prefs.CacheAppleWords)return;
-            lastMisses=saved;
+            lastMisses=saved.Items;
+            lastRoute=saved.Route;
             menu?.RefreshReport();
         }
 
         // Keep exactly one completed batch. Serialize replacement and cache-off
         // cleanup so that an older background write cannot restore a cleared list.
-        async void SetBatchReport(BatchMiss[] items,BatchRoute route=null)
+        void SetBatchReport(BatchMiss[] items,BatchRoute route=null)
         {
             lastMisses=items;
-            lastRoute=items.Length==0 ? null : route;
+            // Never carry a running session into another attempt. Capture the
+            // exact same immutable order for the open menu and the disk write.
+            var order=items.Length>0 ? route?.Snapshot() : null;
+            lastRoute=BatchRoute.Restore(order,items);
+            if(lastRoute==null)order=null;
             reportPending=items.Length>0;
             if(!closing)menu?.RefreshReport();
+            WriteBatchReport(items,order);
+        }
+
+        async void WriteBatchReport(BatchMiss[] items,string[] order)
+        {
             if(ephemeral)return;
-            var write=reportWrite=reportWrite.ContinueWith(_=>reportStore.Save(items),TaskScheduler.Default);
+            var write=reportWrite=reportWrite.ContinueWith(_=>reportStore.Save(items,order),TaskScheduler.Default);
             if(!await write && !closing && write==reportWrite)
                 Flash(BatchText("未缓存清单未能写入磁盘","未快取清單未能寫入磁碟",
                     "Could not save the report","一覧を保存できませんでした"));
+        }
+
+        // A long run can outlive either app. Save a bounded checkpoint after
+        // the first miss and as the route grows, without showing a partial
+        // report in the menu. Stop/close always queues the final snapshot.
+        void Checkpoint(QueueBatch run)
+        {
+            if(ephemeral || closing || run!=batch || !prefs.CacheAppleWords ||
+                !reportWrite.IsCompleted || !run.ShouldSave(BatchTime))return;
+            WriteBatchReport(run.Missed.ToArray(),(run.Route??lastRoute)?.Snapshot());
         }
 
         BatchStartMode BatchEntry=>QueueBatch.Entry(
@@ -171,7 +194,9 @@ namespace AirLyrics
             if(ephemeral || closing || BatchActive || !prefs.CacheAppleWords || !cacheChange.IsCompleted ||
                 items.Length==0 || items!=lastMisses || shown!=RetryEntry)return;
             bool replay=shown==BatchStartMode.Ready || shown==BatchStartMode.Resume;
-            var run=batch=replay ? new QueueBatch(track,BatchTime,shown,retry:items,route:lastRoute) :
+            var bound=replay ? lastRoute?.Bind(track,items) : null;
+            if(replay && bound==null)return;
+            var run=batch=replay ? new QueueBatch(track,BatchTime,shown,retry:items,route:bound) :
                 new QueueBatch(items);
             batchRequest=new CancellationTokenSource();
             reportPending=false;
@@ -184,7 +209,7 @@ namespace AirLyrics
             Draw();
         }
 
-        // A report may survive app restarts. Retry those recordings serially,
+        // Without a matching live queue, retry those recordings serially,
         // without touching the transport or reusing a live track's lookup.
         async void RetryLocal(QueueBatch run,BatchMiss[] items,CancellationToken token)
         {
@@ -213,6 +238,7 @@ namespace AirLyrics
                     catch { /* Preserve this entry, including failed or timed-out reads. */ }
                     if(token.IsCancellationRequested || closing || batch!=run || items!=lastMisses)return;
                     run.Rematched(item,saved);
+                    Checkpoint(run);
                     menu?.RefreshBatch();
                 }
             } finally {
@@ -238,9 +264,11 @@ namespace AirLyrics
             request?.Dispose();
             bool completed=prefs.CacheAppleWords && (BatchCount>0 || BatchFailed>0);
             if(completed) {
-                bool uncertain=batch.Stage==BatchStage.Loop || batch.Stage==BatchStage.Changed ||
-                    batch.Stage==BatchStage.Lost || batch.Stage==BatchStage.Modes;
-                SetBatchReport(batch.Missed.ToArray(),uncertain ? null : batch.Route??lastRoute);
+                // Losing Apple Music invalidates the running session, not the
+                // confirmed history. Never append a new, unexpected neighbor.
+                // An original batch containing a repeated recording is ambiguous.
+                var route=batch.Retry ? lastRoute : batch.Stage==BatchStage.Loop ? null : batch.Route;
+                SetBatchReport(batch.Missed.ToArray(),route);
             }
             if(closing)return;
             if(retryBypass && track!=null && prefs.CacheAppleWords)Fetch(false);
@@ -300,6 +328,7 @@ namespace AirLyrics
                 else nextCheck=DateTime.UtcNow;
             }
             if(!run.Active) {FinishBatch();return;}
+            Checkpoint(run);
             if(action==BatchAction.Check)CheckBatchCache(sample,run,token);
             else if(action==BatchAction.Next || action==BatchAction.Previous ||
                 action==BatchAction.Pause || action==BatchAction.Resume) {
