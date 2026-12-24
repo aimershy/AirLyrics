@@ -134,7 +134,7 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 `AirLyrics-1.10.6-win-x64.zip` 的 SHA-256 为
 
 ```text
-b1345889506b2f6e291eac9a38cd57202518f9bfeccbad975efce679c757c8ae
+5ee9178eac3eec371a0da0d53d883abadb7562a6d0f3387484ee26191fcede87
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。
