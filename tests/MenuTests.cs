@@ -52,7 +52,9 @@ namespace AirLyrics
                 var scanTips=new HashSet<string>();
                 var batchTitles=new[]{"批量缓存","批次快取","Cache queue","一括保存"};
                 var batchStarts=new[]{"开始自动切歌","開始自動切歌","Start auto-advance","自動で曲を進める"};
+                var batchResumes=new[]{"继续播放并缓存","繼續播放並快取","Resume & cache","再生を再開して保存"};
                 var batchStops=new[]{"停止批量缓存","停止批次快取","Stop caching","一括保存を停止"};
+                var batchHints=new HashSet<string>();
                 var batchNotices=new HashSet<string>();
                 var batchTimeouts=new HashSet<string>();
                 var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
@@ -115,6 +117,7 @@ namespace AirLyrics
                     Layout();
                     var copy=All(sheet).OfType<TextBlock>().Select(t=>t.Text).ToArray();
                     if(sheet.Visibility!=Visibility.Visible || batchStart.IsEnabled || batchHint.Visibility!=Visibility.Visible ||
+                        shownEntry!=BatchStartMode.CacheOff || batchHint.Text!=T("请先开启「缓存苹果逐字歌词」。") ||
                         AutomationProperties.GetName(batchStart)!=batchStarts[k] || !copy.Contains(T(BatchNotice)) ||
                         !batchNotices.Add(T(BatchNotice)) || !batchTimeouts.Add(copy.Single(t=>t.Contains("20 "))) ||
                         !copy.Contains("1") || !copy.Contains("2") || !copy.Contains("3") || host.BatchActive || done)
@@ -129,11 +132,35 @@ namespace AirLyrics
                     host.cachedSongs=28; RefreshAppleCache();
                     // Paint sample states only. Never call the playback commands from a menu preview.
                     Click("apple-batch");
-                    PaintBatch(false,0,"",true);
+                    if(shownEntry==BatchStartMode.CacheOff || batchHint.Text==T("请先开启「缓存苹果逐字歌词」。"))
+                        throw new Exception("the cache is on, so the prompt must not suggest enabling it "+code);
+                    foreach(BatchStartMode mode in Enum.GetValues(typeof(BatchStartMode))) {
+                        PaintBatch(false,0,"",mode);
+                        bool resume=mode==BatchStartMode.Resume,ready=mode==BatchStartMode.Ready;
+                        string caption=resume?batchResumes[k]:batchStarts[k];
+                        if(shownEntry!=mode || batchStart.IsEnabled!=(ready || resume) ||
+                            AutomationProperties.GetName(batchStart)!=caption || batchStartLabel.Text!=caption ||
+                            AutomationProperties.GetHelpText(batchStart)!=batchHint.Text ||
+                            batchHint.Visibility!=(ready?Visibility.Collapsed:Visibility.Visible) ||
+                            (batchHint.Text==T("请先开启「缓存苹果逐字歌词」。"))!=(mode==BatchStartMode.CacheOff) ||
+                            (mode==BatchStartMode.ManualPlay && batchHint.Text!=T("请在 Apple Music 中点播放，再开始缓存。")) ||
+                            (resume && (batchHint.Foreground==red || batchHint.Text!=T("继续播放后会重新核对这首歌，不会直接跳过。"))) ||
+                            (ready ? batchHint.Text.Length!=0 : string.IsNullOrWhiteSpace(batchHint.Text) || !batchHints.Add(batchHint.Text)))
+                            throw new Exception("batch start mode and localized hint "+mode+" "+code);
+                    }
+                    PaintBatch(false,0,"",BatchStartMode.Ready);
                     Layout();
-                    if(!batchStart.IsEnabled || batchHint.Visibility!=Visibility.Collapsed || host.BatchActive)
+                    if(!batchStart.IsEnabled || batchStartLabel.Text!=batchStarts[k] ||
+                        batchHint.Visibility!=Visibility.Collapsed || host.BatchActive)
                         throw new Exception("batch must wait for explicit confirmation "+code);
                     if(k==0)RenderMenu("batch");
+                    PaintBatch(false,0,"",BatchStartMode.ManualPlay);
+                    if(batchStart.IsEnabled || batchHint.Visibility!=Visibility.Visible)
+                        throw new Exception("manual playback required "+code);
+                    PaintBatch(false,0,"",BatchStartMode.Resume);
+                    if(!batchStart.IsEnabled || batchStartLabel.Text!=batchResumes[k] || host.BatchActive)
+                        throw new Exception("resume needs separate consent "+code);
+                    if(k==0)RenderMenu("batch-resume");
                     // Constrain the root as OpenAt does on a short display. An unattached
                     // SizeToContent window otherwise remeasures it without a height limit.
                     Surface.MaxWidth=Width;Surface.MaxHeight=370;
@@ -146,13 +173,13 @@ namespace AirLyrics
                         throw new Exception($"compact batch instructions and fixed actions {code} {bottom.X} {bottom.Y} {batchStart.ActualWidth} scroll={All(sheet).OfType<ScrollViewer>().Single().ScrollableHeight}");
                     Surface.MaxWidth=Surface.MaxHeight=double.PositiveInfinity;
                     Click("batch-cancel");
-                    PaintBatch(true,120,"18 s",false);
+                    PaintBatch(true,120,"18 s",BatchStartMode.Busy);
                     Layout();
                     if(!batchButton.IsEnabled || AutomationProperties.GetName(batchButton)!=batchStops[k] ||
                         !batchCount.Text.Contains("120") || batchMessage.Text!="18 s" ||
                         batchMessage.Visibility!=Visibility.Visible || sheet.Visibility!=Visibility.Collapsed)
                         throw new Exception("batch progress and one-click stop affordance "+code);
-                    PaintBatch(false,120,"Paused",false);
+                    PaintBatch(false,120,"Paused",BatchStartMode.Resume);
                     if(AutomationProperties.GetName(batchButton)!=batchTitles[k] || batchMessage.Text!="Paused" ||
                         !batchCount.Text.Contains("120") || host.BatchActive || done)
                         throw new Exception("batch result must remain visible "+code);

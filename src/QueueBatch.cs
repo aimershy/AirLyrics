@@ -4,8 +4,12 @@ using System.Threading;
 
 namespace AirLyrics
 {
-    internal enum BatchAction { None, Check, Next, Pause }
+    internal enum BatchAction { None, Check, Next, Pause, Resume }
+    internal enum BatchStartMode {
+        CacheOff, CacheBusy, NoSession, NoDuration, Modes, ManualPlay, Ready, Resume, Busy
+    }
     internal enum BatchStage {
+        ReadyToResume, SendingResume, AwaitingResume, NoResume,
         Waiting, SendingNext, AwaitingTrack, SendingPause, AwaitingPause,
         Stopped, Paused, NoPause, Changed, Lost, Modes, Loop, End, Limit, NoNext, Stalled, Interrupted
     }
@@ -23,16 +27,42 @@ namespace AirLyrics
         bool confirmed;
         internal int Count {get;private set;}
         internal BatchStage Stage {get;private set;}
-        internal bool Active=>Stage==BatchStage.Waiting || Stage==BatchStage.SendingNext ||
+        internal bool Active=>Stage==BatchStage.ReadyToResume || Stage==BatchStage.SendingResume ||
+            Stage==BatchStage.AwaitingResume || Stage==BatchStage.Waiting || Stage==BatchStage.SendingNext ||
             Stage==BatchStage.AwaitingTrack || Stage==BatchStage.SendingPause || Stage==BatchStage.AwaitingPause;
         internal bool Checking {get;private set;}
         internal int Index {get;private set;}
         internal int Remaining(double now)=>(int)Math.Ceiling(Math.Max(0,WaitSeconds-(now-started)));
 
-        internal QueueBatch(Track first,double now)
+        internal static BatchStartMode Entry(Track sample,bool enabled,bool cacheReady,bool busy)
+        {
+            if(busy)return BatchStartMode.Busy;
+            if(!enabled)return BatchStartMode.CacheOff;
+            if(!cacheReady)return BatchStartMode.CacheBusy;
+            if(sample==null || sample.SessionId<=0 || string.IsNullOrWhiteSpace(sample.Title))
+                return BatchStartMode.NoSession;
+            if(!(sample.Duration>0))return BatchStartMode.NoDuration;
+            if(sample.Shuffle || sample.Repeat)return BatchStartMode.Modes;
+            if(sample.Playing && !sample.Paused)return BatchStartMode.Ready;
+            if(sample.Paused && !sample.Playing && sample.CanPlay &&
+                sample.Position>=0 && sample.Position<sample.Duration-.25)return BatchStartMode.Resume;
+            return BatchStartMode.ManualPlay;
+        }
+
+        internal QueueBatch(Track first,double now,BatchStartMode choice=BatchStartMode.Ready)
         {
             session=first.SessionId;
-            Begin(first,now);
+            var actual=Entry(first,true,true,false);
+            if(actual==BatchStartMode.Modes)Stop(BatchStage.Modes);
+            else if(actual!=choice)Stop(BatchStage.Changed);
+            else if(choice==BatchStartMode.Ready)Begin(first,now);
+            else if(choice==BatchStartMode.Resume) {
+                // Only an explicit click on Resume may ever enter this stage.
+                // Do not count the 20-second lookup budget until playback starts.
+                current=first;
+                lastSample=started=now;
+                Stage=BatchStage.ReadyToResume;
+            } else Stop();
         }
 
         void Begin(Track track,double now)
@@ -59,7 +89,7 @@ namespace AirLyrics
 
         internal BatchAction Observe(Track sample,double now)
         {
-            if(!Active || Stage==BatchStage.SendingNext || Stage==BatchStage.SendingPause)
+            if(!Active || Stage==BatchStage.SendingResume || Stage==BatchStage.SendingNext || Stage==BatchStage.SendingPause)
                 return BatchAction.None;
             if(now-lastSample>7) {Stop(BatchStage.Interrupted);return BatchAction.None;}
             if(sample==null) {
@@ -71,9 +101,26 @@ namespace AirLyrics
             if(sample.SessionId!=session)Stop(BatchStage.Lost);
             else if(sample.Shuffle || sample.Repeat)Stop(BatchStage.Modes);
             if(!Active)return BatchAction.None;
+            if(Stage==BatchStage.ReadyToResume || Stage==BatchStage.AwaitingResume) {
+                bool pending=Stage==BatchStage.ReadyToResume;
+                if(Sources.CacheKey(sample)!=Sources.CacheKey(current))Stop(BatchStage.Changed);
+                else if((pending && now-started>3) || (!pending && now-commandAt>=5))
+                    Stop(BatchStage.NoResume);
+                else if(sample.Playing && !sample.Paused)Begin(sample,now);
+                else if(pending) {
+                    // Revalidate against the *clicked* sample, not just the
+                    // latest poll. Don't queue a request for a later track.
+                    if(!Playback.CanSend(current,sample,BatchAction.Resume))Stop(BatchStage.NoResume);
+                    else {
+                        Stage=BatchStage.SendingResume;
+                        return BatchAction.Resume;
+                    }
+                }
+                return BatchAction.None;
+            }
             if(Stage==BatchStage.AwaitingPause) {
                 if(!sample.SameRecording(current))Stop(BatchStage.Changed);
-                else if(!sample.Playing)Stop(BatchStage.Paused);
+                else if(sample.Paused)Stop(BatchStage.Paused);
                 else if(now-commandAt>=4)Stop(BatchStage.NoPause);
                 return BatchAction.None;
             }
@@ -138,7 +185,11 @@ namespace AirLyrics
 
         internal void CommandFinished(bool accepted,double now)
         {
-            if(Stage==BatchStage.SendingPause) {
+            if(Stage==BatchStage.SendingResume) {
+                if(!accepted)Stop(BatchStage.NoResume);
+                else {Stage=BatchStage.AwaitingResume;lastSample=commandAt=now;}
+            }
+            else if(Stage==BatchStage.SendingPause) {
                 if(!accepted)Stop(BatchStage.NoPause);
                 else { Stage=BatchStage.AwaitingPause;lastSample=commandAt=now; }
             }

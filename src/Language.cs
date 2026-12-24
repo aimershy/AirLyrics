@@ -44,11 +44,24 @@ namespace AirLyrics
             ["停止批量缓存"]=new[]{"停止批次快取","Stop caching","一括保存を停止"},
             ["本批 {0} 首"]=new[]{"本批 {0} 首","{0} cached","今回 {0} 曲"},
             ["开始自动切歌"]=new[]{"開始自動切歌","Start auto-advance","自動で曲を進める"},
+            ["继续播放并缓存"]=new[]{"繼續播放並快取","Resume & cache","再生を再開して保存"},
             ["取消"]=new[]{"取消","Cancel","キャンセル"},
-            ["请先开启苹果逐字歌词缓存并播放歌曲。"]=new[]{
-                "請先開啟蘋果逐字歌詞快取並播放歌曲。",
-                "Turn on Apple lyric caching and play a song first.",
-                "Apple の同期歌詞の保存をオンにして、曲を再生してください。"},
+            ["请先开启「缓存苹果逐字歌词」。"]=new[]{
+                "請先開啟「快取蘋果逐字歌詞」。","Turn on “Cache Apple lyrics” first.","「Apple の同期歌詞を保存」をオンにしてください。"},
+            ["正在准备本机缓存，请稍候。"]=new[]{
+                "正在準備本機快取，請稍候。","Preparing the local cache…","端末のキャッシュを準備しています。"},
+            ["未检测到当前曲目，请先在 Apple Music 播放一首歌。"]=new[]{
+                "未偵測到目前的曲目，請先在 Apple Music 播放一首歌。","No song detected. Play a song in Apple Music first.","曲が見つかりません。まず Apple Music で曲を再生してください。"},
+            ["正在等待 Apple Music 提供歌曲时长。"]=new[]{
+                "正在等待 Apple Music 提供歌曲長度。","Waiting for the song length from Apple Music…","Apple Music から曲の長さを取得しています。"},
+            ["请在 Apple Music 中关闭随机播放和循环播放。"]=new[]{
+                "請在 Apple Music 中關閉隨機播放和重複播放。","Turn off shuffle and repeat in Apple Music.","Apple Music でシャッフルとリピートをオフにしてください。"},
+            ["请在 Apple Music 中点播放，再开始缓存。"]=new[]{
+                "請在 Apple Music 中點播放，再開始快取。","Press Play in Apple Music before caching.","保存を始める前に Apple Music で再生ボタンを押してください。"},
+            ["继续播放后会重新核对这首歌，不会直接跳过。"]=new[]{
+                "繼續播放後會重新核對這首歌，不會直接跳過。","Playback resumes on this song. AirLyrics checks it again before moving on.","この曲から再生を再開します。曲を飛ばさずに歌詞を再確認します。"},
+            ["正在处理，请稍候。"]=new[]{
+                "正在處理，請稍候。","Please wait while AirLyrics finishes…","処理中です。しばらくお待ちください。"},
             ["轻词只处理 Apple Music 当前播放队列。每首歌都会实际播放。"]=new[]{
                 "只會依序切換 Apple Music 目前佇列中的歌曲，歌曲會實際播放。",
                 "Songs will actually play. AirLyrics only advances through your current Apple Music queue, in order.",
@@ -57,16 +70,16 @@ namespace AirLyrics
                 "手動開啟 Apple Music 歌詞面板。","Open the lyrics panel in Apple Music.","Apple Music で歌詞パネルを手動で開きます。"},
             ["关闭随机播放、循环播放和自动播放。"]=new[]{
                 "關閉隨機播放、重複播放和自動播放。","Turn off shuffle, repeat and autoplay.","シャッフル、リピート、自動再生をオフにします。"},
-            ["从想缓存的第一首歌开始播放。"]=new[]{
-                "從想快取的第一首歌開始播放。","Play the first song you want to cache.","保存したい最初の曲から再生します。"},
+            ["选好要缓存的第一首歌。"]=new[]{
+                "選好要快取的第一首歌。","Select the first song you want to cache.","保存したい最初の曲を選びます。"},
             ["核实并缓存 Apple Music 原版逐字歌词后，才会切到下一首。"]=new[]{
                 "核實並快取 Apple Music 原版逐字歌詞後，才會切到下一首。",
                 "AirLyrics moves on only after it verifies and saves the original word‑synced lyrics from Apple Music.",
                 "Apple Music オリジナルの単語ごとに同期した歌詞を確認し、保存してから次の曲に進みます。"},
-            ["等 20 秒仍没有原版逐字歌词，轻词会停止批量缓存并尝试暂停当前歌曲。请手动处理后重新开始。"]=new[]{
-                "等 20 秒仍沒有原版逐字歌詞，輕詞會停止批次快取並嘗試暫停目前的歌曲。請手動處理後重新開始。",
-                "If those lyrics are unavailable after 20 seconds, AirLyrics stops caching and tries to pause the song. Check the song manually, then restart the batch.",
-                "20 秒待っても歌詞が見つからない場合は一括保存を停止し、曲の一時停止を試みます。手動で対処してから再開してください。"},
+            ["等待 20 秒或临近曲末仍未核实，轻词会停止批量缓存并尝试暂停。请检查后手动重试。"]=new[]{
+                "等待 20 秒或接近曲末仍未核實，輕詞會停止批次快取並嘗試暫停。請檢查後手動重試。",
+                "If verification takes 20 seconds or the song is about to end, AirLyrics stops caching and tries to pause. Check the song and retry manually.",
+                "20 秒経過後または曲の終了間際までに確認できなければ、一括保存を停止し、曲の一時停止を試みます。確認後に手動で再開してください。"},
             ["只扫描 Apple Music 已下载到本机的原版逐字歌词。\n扫描不会联网下载歌词。"]=new[]{
                 "只掃描 Apple Music 已下載到本機的原版逐字歌詞。\n掃描不會連網下載歌詞。",
                 "Scans only original word-synced lyrics that Apple Music has\nalready saved on this PC. No lyrics are downloaded.",

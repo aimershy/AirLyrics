@@ -22,18 +22,56 @@ namespace AirLyrics
                 Playing=true,CanSkip=true,CanPause=true,SessionId=20,SessionRevision=7,MediaRevision=91,
                 ReadAt=5+offset,Updated=time.AddSeconds(offset)
             };
+            Track Paused() {
+                var t=Playing();
+                t.Playing=false;t.Paused=true;t.CanPlay=true;
+                return t;
+            }
             var expected=Playing();
             var live=Playing(.42);
             live.Position=8;
-            Check(Playback.CanSend(expected,live,true) && Playback.CanSend(expected,live,false),
+            Check(Playback.CanSend(expected,live,BatchAction.Pause) && Playback.CanSend(expected,live,BatchAction.Next),
                 "normal progress with coarse timestamps");
             live.CanSkip=false;
-            Check(!Playback.CanSend(expected,live,false) && Playback.CanSend(expected,live,true),
+            Check(!Playback.CanSend(expected,live,BatchAction.Next) && Playback.CanSend(expected,live,BatchAction.Pause),
                 "skip capability checked independently");
             live.CanSkip=true;
             live.CanPause=false;
-            Check(Playback.CanSend(expected,live,false) && !Playback.CanSend(expected,live,true),
+            Check(Playback.CanSend(expected,live,BatchAction.Next) && !Playback.CanSend(expected,live,BatchAction.Pause),
                 "pause capability checked independently");
+            var paused=Paused();
+            live=Paused();live.ReadAt+=.25;
+            Check(Playback.CanSend(paused,live,BatchAction.Resume) &&
+                !Playback.CanSend(paused,live,BatchAction.Pause) && !Playback.CanSend(paused,live,BatchAction.Next) &&
+                !Playback.CanSend(expected,expected,BatchAction.Resume),"resume only a confirmed pause");
+            foreach(var action in new[]{BatchAction.None,BatchAction.Check,(BatchAction)999})
+                Check(!Playback.CanSend(paused,paused,action) && !Playback.CanSend(expected,expected,action),
+                    "non-transport actions rejected");
+            foreach(var change in new Action<Track>[] {
+                t=>t.CanPlay=false,t=>t.Paused=false,t=>t.Playing=true,t=>t.Position+=.02,t=>t.Position-=.02,
+                t=>t.Title="Test B",t=>t.Duration+=.002,t=>t.SessionId++,t=>t.MediaRevision++,
+                t=>t.SessionRevision++,t=>t.ReadAt+=4,t=>t.Position=double.NaN
+            }) {
+                live=Paused();
+                change(live);
+                Check(!Playback.CanSend(paused,live,BatchAction.Resume) &&
+                    !Playback.CanSend(live,paused,BatchAction.Resume),"resume requires unchanged paused recording");
+            }
+            live=Paused();live.Updated=time.AddSeconds(-1);
+            Check(!Playback.CanSend(paused,live,BatchAction.Resume),"resume rejects out-of-order timeline");
+            foreach(var t in new[]{Playing(),Paused()}) {
+                t.Shuffle=true;
+                Check(!Playback.CanSend(t,t,BatchAction.Resume) && !Playback.CanSend(t,t,BatchAction.Next),
+                    "shuffle disabled even when unchanged");
+                t.Shuffle=false;t.Repeat=true;
+                Check(!Playback.CanSend(t,t,BatchAction.Resume) && !Playback.CanSend(t,t,BatchAction.Pause),
+                    "repeat disabled even when unchanged");
+            }
+            var unknown=Paused();unknown.Paused=false;
+            Check(!Playback.CommandSettled(paused,Paused()) && !Playback.CommandSettled(paused,unknown) &&
+                !Playback.CommandSettled(paused,null) && Playback.CommandSettled(paused,Playing()) &&
+                !Playback.CommandSettled(expected,Playing()) && Playback.CommandSettled(expected,Paused()),
+                "only confirmed state changes unlock another request");
             foreach(var change in new Action<Track>[] {
                 t=>t.SessionId++,t=>t.SessionRevision++,t=>t.MediaRevision++,
                 t=>t.Title="Test B",t=>t.Artist="Other",t=>t.Album="Edition",
@@ -43,14 +81,14 @@ namespace AirLyrics
             }) {
                 live=Playing(.25);
                 change(live);
-                Check(!Playback.CanSend(expected,live,true) && !Playback.CanSend(expected,live,false),
+                Check(!Playback.CanSend(expected,live,BatchAction.Pause) && !Playback.CanSend(expected,live,BatchAction.Next),
                     "session, recording, capability, progress or revision changed");
             }
             expected.Position=expected.Duration-.1;
-            Check(!Playback.CanSend(expected,expected,true),"near the natural track boundary");
+            Check(!Playback.CanSend(expected,expected,BatchAction.Pause),"near the natural track boundary");
             expected=Playing();
             expected.SessionId=0;
-            Check(!Playback.CanSend(expected,expected,false) && !Playback.CanSend(null,null,true),
+            Check(!Playback.CanSend(expected,expected,BatchAction.Next) && !Playback.CanSend(null,null,BatchAction.Resume),
                 "missing or unbound sample");
         }
 
@@ -85,7 +123,11 @@ namespace AirLyrics
             Check(updated.Title=="Test B" && updated.Position==.4 &&
                 !cache.NeedsRead(Sample(.8),1,60.9),"switch completed");
             Check(new PlaybackMetadata().NeedsRead(Sample(.8),1,60.9),"new session");
-            Console.WriteLine("PASS metadata cache, progress, session identity and guarded batch conditions");
+            var stopped=Sample(3,240,false);
+            cache.Apply(stopped,second,1,61);
+            var paused=Sample(3,240,false);paused.Paused=true;
+            Check(cache.NeedsRead(paused,1,61.1),"distinguish paused from stopped");
+            Console.WriteLine("PASS metadata cache, progress, session identity and guarded resume, skip and pause");
         }
     }
 }

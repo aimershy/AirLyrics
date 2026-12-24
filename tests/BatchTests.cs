@@ -14,7 +14,7 @@ namespace AirLyrics
 
         static Track Sample(string title="A",bool playing=true,bool next=true,long session=1) =>
             new Track {Title=title,Artist="Demo",Album="Example",Duration=210,Playing=playing,
-                SessionId=session,CanSkip=next,CanPause=true,Position=3};
+                SessionId=session,CanSkip=next,CanPause=playing,Paused=!playing,CanPlay=!playing,Position=3};
 
         static QueueBatch Ready()
         {
@@ -135,13 +135,82 @@ namespace AirLyrics
                 } else if(action==BatchAction.Pause) {
                     pauses++;
                     batch.CommandFinished(true,now);
-                    t.Playing=false;
+                    t.Playing=false;t.Paused=true;
                     batch.Observe(t,now+=.42);
                 }
             }
             Check(next==180 && pauses==1 && batch.Count==180 && position==181 &&
                 verifications>180 && batch.Stage==BatchStage.Paused,"automatic queue stops on the first missing song");
             Console.WriteLine("PASS simulated queue: 180 verified advances, one pause on missing timing, no commands after stop");
+        }
+
+        static void PausedStart()
+        {
+            var paused=Sample(playing:false);
+            BatchStartMode Entry(Track t)=>QueueBatch.Entry(t,true,true,false);
+            QueueBatch Resume()=>new QueueBatch(paused,0,BatchStartMode.Resume);
+            Check(Entry(paused)==BatchStartMode.Resume && Entry(Sample())==BatchStartMode.Ready,
+                "paused with cache enabled offers explicit resume, playing offers normal start");
+            Check(QueueBatch.Entry(paused,false,true,false)==BatchStartMode.CacheOff &&
+                QueueBatch.Entry(paused,true,false,false)==BatchStartMode.CacheBusy &&
+                QueueBatch.Entry(paused,true,true,true)==BatchStartMode.Busy &&
+                Entry(null)==BatchStartMode.NoSession,"specific cache and session reasons");
+            var state=Sample(playing:false);
+            state.CanPlay=false;
+            Check(Entry(state)==BatchStartMode.ManualPlay,"unsupported resume asks for manual playback");
+            state.CanPlay=true;state.Paused=false;
+            Check(Entry(state)==BatchStartMode.ManualPlay,"changing state is not paused");
+            state.Paused=true;state.Duration=0;
+            Check(Entry(state)==BatchStartMode.NoDuration,"unknown duration");
+            state.Duration=210;state.Repeat=true;
+            Check(Entry(state)==BatchStartMode.Modes,"repeat blocks resume");
+            Check(!new QueueBatch(paused,0).Active &&
+                !new QueueBatch(Sample(),0,BatchStartMode.Resume).Active,
+                "never reinterpret normal start as permission to play or vice versa");
+
+            var b=Resume();
+            Check(b.Active && b.Observe(Sample(playing:false),.4)==BatchAction.Resume,
+                "one explicit resume on the same paused recording");
+            Check(b.Observe(paused,.5)==BatchAction.None,"no duplicate resume");
+            b.CommandFinished(true,.6);
+            Check(b.Observe(paused,.8)==BatchAction.None && b.Stage==BatchStage.AwaitingResume,
+                "wait for a real playing sample");
+            Check(b.Observe(Sample(),1)==BatchAction.None && b.Stage==BatchStage.Waiting &&
+                b.Remaining(1)==20 && b.Count==0,"new verification starts on playback acknowledgement");
+            b.Observe(Sample(),1.4);
+            Check(b.Observe(Sample(),2.6)==BatchAction.Check,"verify current song after resume");
+            b.Checked(b.Index,2.7,true);
+            Check(b.Observe(Sample(),3)==BatchAction.Next && b.Count==1,"only readback allows next");
+            b=Resume();b.Observe(paused,.4);b.CommandFinished(true,.6);b.Observe(Sample(),1);
+            for(int i=2;i<=20;i++) {
+                var action=b.Observe(Sample(),i);
+                Check(action==BatchAction.None || action==BatchAction.Check,"no skip after retry without proof");
+                b.Checked(b.Index,i);
+            }
+            Check(b.Observe(Sample(),21)==BatchAction.Pause,"still missing stops on this song");
+            b.CommandFinished(true,21.1);
+            b.Observe(paused,21.5);
+            Check(!b.Active && b.Stage==BatchStage.Paused && b.Observe(paused,22)==BatchAction.None,
+                "a second pause cannot auto-resume");
+            b=Resume();b.Stop();
+            Check(b.Observe(paused,.4)==BatchAction.None,"cancel before resume");
+            b=Resume();b.Observe(paused,.4);b.CommandFinished(false,.6);
+            Check(b.Stage==BatchStage.NoResume && b.Observe(paused,1)==BatchAction.None,"resume denied");
+            b=Resume();b.Observe(paused,.4);b.CommandFinished(true,.6);
+            Check(b.Observe(paused,6)==BatchAction.None && b.Stage==BatchStage.NoResume,"no acknowledgement");
+            b=Resume();
+            Check(b.Observe(Sample("Other",false),.4)==BatchAction.None && b.Stage==BatchStage.Changed,
+                "never resume a replacement track");
+            b=Resume();
+            Check(b.Observe(Sample(playing:false,session:2),.4)==BatchAction.None &&
+                b.Stage==BatchStage.Lost,"never resume another session");
+            b=Resume();
+            Check(b.Observe(Sample(),.4)==BatchAction.None && b.Stage==BatchStage.Waiting,
+                "manual resume before poll needs no play command");
+            b=Resume();b.Observe(paused,.4);b.CommandFinished(true,.5);
+            Check(b.Observe(Sample("Other"),1)==BatchAction.None && b.Stage==BatchStage.Changed,
+                "new recording cannot acknowledge resume");
+            Console.WriteLine("PASS paused batch: explicit resume, recheck current song, stop on miss or changed session");
         }
 
         static void Missing()
@@ -216,7 +285,7 @@ namespace AirLyrics
 
         internal static void Run()
         {
-            try {Transitions();ProofLifetime();Missing();Proof();SimulatedQueue();}
+            try {Transitions();ProofLifetime();PausedStart();Missing();Proof();SimulatedQueue();}
             catch(Exception e) {Console.WriteLine(e.Message);throw;}
             Console.WriteLine("PASS batch queue: verified cache, pause on miss, stable sessions, stop, no retries or loops");
         }

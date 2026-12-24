@@ -12,7 +12,7 @@ namespace AirLyrics
     {
         public string Title = "", Artist = "", Album = "";
         public double Duration, Position, Rate = 1;
-        public bool Playing, CanSkip, CanPause, Shuffle, Repeat;
+        public bool Playing, Paused, CanPlay, CanSkip, CanPause, Shuffle, Repeat;
         public long SessionId;
         internal int SessionRevision,MediaRevision;
         internal double ReadAt;
@@ -37,11 +37,11 @@ namespace AirLyrics
     {
         Track identity;
         double expires,position,duration;
-        bool playing;
+        bool playing,paused;
         int revision;
 
         public bool NeedsRead(Track sample,int current,double now) =>
-            identity==null || revision!=current || now>=expires || playing!=sample.Playing ||
+            identity==null || revision!=current || now>=expires || playing!=sample.Playing || paused!=sample.Paused ||
             sample.Position+.1<position || Math.Abs(duration-sample.Duration)>.1;
 
         public Track Apply(Track sample,Track fresh,int current,double now)
@@ -61,6 +61,7 @@ namespace AirLyrics
             position=sample.Position;
             duration=sample.Duration;
             playing=sample.Playing;
+            paused=sample.Paused;
             return sample;
         }
     }
@@ -109,6 +110,8 @@ namespace AirLyrics
                 Duration=Math.Max(0,time.EndTime.TotalSeconds),
                 Updated=time.LastUpdatedTime,
                 Playing=info.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                Paused=info.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused,
+                CanPlay=controls?.IsPlayEnabled==true,
                 CanSkip=controls?.IsNextEnabled==true,
                 CanPause=controls?.IsPauseEnabled==true,
                 Shuffle=info.IsShuffleActive??false,
@@ -159,9 +162,7 @@ namespace AirLyrics
                 sample.MediaRevision=current;
                 sample.ReadAt=Now;
                 lastSample=metadata.Apply(sample,fresh,current,sample.ReadAt);
-                var sent=issued;
-                if(sent!=null && (!sample.Playing || sent.SessionId!=sessionId || sent.Key!=sample.Key))
-                    issued=null;
+                if(CommandSettled(issued,sample))issued=null;
                 return lastSample;
             }
             catch { Reset();throw; }
@@ -178,27 +179,43 @@ namespace AirLyrics
             appId!=null && appId.Length>AppleFamily.Length &&
             appId.StartsWith(AppleFamily,StringComparison.OrdinalIgnoreCase);
 
-        // Never accept unknown duration as a wildcard for a transport command.
-        // Allow coarse progress reports while rejecting a reset, seek or stale poll.
-        internal static bool CanSend(Track expected,Track live,bool pause)
+        // Changing, stopped and unknown states never acknowledge an attempted resume.
+        internal static bool CommandSettled(Track sent,Track sample) =>
+            sent!=null && sample!=null && sample.Playing!=sample.Paused &&
+            (sample.SessionId!=sent.SessionId || sample.Key!=sent.Key || sample.Playing!=sent.Playing);
+
+        static bool Supports(Track t,BatchAction action)
         {
-            if(expected==null || live==null || !expected.Playing || !live.Playing ||
+            if(t==null || t.Playing==t.Paused || t.Shuffle || t.Repeat)return false;
+            switch(action) {
+                case BatchAction.Resume:return t.Paused && t.CanPlay;
+                case BatchAction.Next:return t.Playing && t.CanSkip;
+                case BatchAction.Pause:return t.Playing && t.CanPause;
+                default:return false;
+            }
+        }
+
+        // Never accept unknown duration as a wildcard for a transport command.
+        // A paused recording must stay at its original position until explicit resume.
+        internal static bool CanSend(Track expected,Track live,BatchAction action)
+        {
+            if(!Supports(expected,action) || !Supports(live,action) ||
                 expected.SessionId<=0 || live.SessionId!=expected.SessionId ||
                 expected.SessionRevision!=live.SessionRevision || expected.MediaRevision!=live.MediaRevision ||
-                expected.Shuffle!=live.Shuffle || expected.Repeat!=live.Repeat ||
                 string.IsNullOrWhiteSpace(expected.Title) || expected.Key!=live.Key ||
-                !(expected.Duration>0 && live.Duration>0 && Sources.CacheKey(expected)==Sources.CacheKey(live)) ||
-                !(pause ? expected.CanPause && live.CanPause : expected.CanSkip && live.CanSkip))return false;
+                !(expected.Duration>0 && live.Duration>0 && live.Duration<double.PositiveInfinity &&
+                    Sources.CacheKey(expected)==Sources.CacheKey(live)))return false;
             double elapsed=live.ReadAt-expected.ReadAt;
-            return elapsed>=0 && elapsed<=3 && live.Updated>=expected.Updated &&
-                expected.Position>=0 && live.Position>=0 && live.Position<live.Duration-.25 &&
-                live.Position>=expected.Position-.1 &&
+            if(!(elapsed>=0 && elapsed<=3 && live.Updated>=expected.Updated &&
+                expected.Position>=0 && live.Position>=0 && live.Position<live.Duration-.25))return false;
+            if(action==BatchAction.Resume)return Math.Abs(live.Position-expected.Position)<=.001;
+            return live.Position>=expected.Position-.1 &&
                 live.Position<=expected.Position+elapsed*Math.Max(1,live.Rate)+2;
         }
 
         // Consume just the latest poll. Do not enqueue commands behind a read or a
         // pending native call. On timeout polling can resume even if WinRT never returns.
-        internal async Task<bool> SendBatchCommand(Track expected,bool pause,CancellationToken token)
+        internal async Task<bool> SendBatchCommand(Track expected,BatchAction action,CancellationToken token)
         {
             if(disposed || expected==null || Interlocked.CompareExchange(ref reading,1,0)!=0)return false;
             try {
@@ -207,7 +224,7 @@ namespace AirLyrics
                 var session=player;
                 var source=manager;
                 if(disposed || token.IsCancellationRequested || session==null || source==null ||
-                    issued!=null || command?.IsCompleted==false || !CanSend(expected,expected,pause))return false;
+                    issued!=null || command?.IsCompleted==false || !CanSend(expected,expected,action))return false;
                 double until=Now+CommandTimeoutMs/1000.0;
                 bool Current() => !disposed && !token.IsCancellationRequested && Now<until &&
                     ReferenceEquals(session,player) && ReferenceEquals(source,manager) &&
@@ -233,12 +250,17 @@ namespace AirLyrics
                         live.SessionRevision=Volatile.Read(ref sessions);
                         live.MediaRevision=Volatile.Read(ref revision);
                         live.ReadAt=Now;
-                        if(!CanSend(expected,live,pause) || budget.IsCancellationRequested || !Current())return false;
-                        // A timed-out dispatch has an unknown outcome. Block retries
-                        // until a new recording, a stopped session or a pause is observed.
+                        if(!CanSend(expected,live,action) || budget.IsCancellationRequested || !Current())return false;
+                        // A timed-out dispatch has an unknown outcome. Wait for a
+                        // confirmed status or recording change before allowing another.
                         issued=expected;
-                        var action=pause ? session.TryPauseAsync() : session.TrySkipNextAsync();
-                        return await action.AsTask(budget.Token).ConfigureAwait(false) &&
+                        var operation=action switch {
+                            BatchAction.Resume=>session.TryPlayAsync(),
+                            BatchAction.Pause=>session.TryPauseAsync(),
+                            BatchAction.Next=>session.TrySkipNextAsync(),
+                            _=>throw new InvalidOperationException()
+                        };
+                        return await operation.AsTask(budget.Token).ConfigureAwait(false) &&
                             !budget.IsCancellationRequested;
                     }
                     catch {return false;}

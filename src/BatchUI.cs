@@ -11,8 +11,9 @@ namespace AirLyrics
         CancellationTokenSource batchRequest;
         bool BatchActive=>batch?.Active==true;
         int BatchCount=>batch?.Count??0;
-        bool CanStartBatch=>!ephemeral && !closing && prefs.CacheAppleWords && cacheChange.IsCompleted &&
-            track?.Playing==true && track.SessionId>0 && track.Duration>0 && !BatchActive;
+        BatchStartMode BatchEntry=>QueueBatch.Entry(
+            ephemeral || misses>0 || (track!=null && BatchTime-track.ReadAt>3) ? null : track,
+            prefs.CacheAppleWords,cacheChange.IsCompleted,closing || BatchActive);
         static double BatchTime=>Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
 
         string BatchText(string cn,string tw,string en,string jp) =>
@@ -22,6 +23,13 @@ namespace AirLyrics
             get {
                 if(batch==null)return "";
                 switch(batch.Stage) {
+                    case BatchStage.ReadyToResume:
+                    case BatchStage.SendingResume:
+                    case BatchStage.AwaitingResume:
+                        return BatchText("正在继续播放本曲","正在繼續播放本曲","Resuming this song","この曲の再生を再開中");
+                    case BatchStage.NoResume:
+                        return BatchText("未确认恢复，请手动播放后重试","未確認恢復，請手動播放後重試",
+                            "Play manually and try again","手動で再生してから再試行");
                     case BatchStage.Waiting:
                         return string.Format(BatchText("等待原版 · {0} 秒","等待原版 · {0} 秒",
                             "Checking · {0}s","原版を確認中 · {0} 秒"),batch.Remaining(BatchTime));
@@ -61,17 +69,18 @@ namespace AirLyrics
         string BatchLabel=>string.Format(BatchText("已确认 {0} 首","已確認 {0} 首",
             "{0} verified","{0} 曲を確認"),BatchCount)+"  ·  "+BatchStatus;
 
-        void StartBatch()
+        void StartBatch(BatchStartMode shown)
         {
-            if(!CanStartBatch)return;
+            if((shown!=BatchStartMode.Ready && shown!=BatchStartMode.Resume) || BatchEntry!=shown)return;
             batchRequest=new CancellationTokenSource();
-            batch=new QueueBatch(track,BatchTime);
+            batch=new QueueBatch(track,BatchTime,shown);
             if(!BatchActive)FinishBatch();
             else {
                 // Regular playback may have backed off to a minute between
                 // probes. Recheck promptly even when the file watcher is idle.
                 nextCheck=DateTime.UtcNow;
-                Flash(BatchText("批量缓存已开始，右键可停止","批量快取已開始，按右鍵可停止",
+                if(shown==BatchStartMode.Resume)noticeUntil=DateTime.MinValue;
+                else Flash(BatchText("批量缓存已开始，右键可停止","批量快取已開始，按右鍵可停止",
                     "Batch started · Right-click to stop","一括保存を開始 · 右クリックで停止"));
                 menu?.RefreshBatch();
             }
@@ -133,14 +142,21 @@ namespace AirLyrics
             if(!prefs.CacheAppleWords || closing) {StopBatch();return;}
             var run=batch;
             var token=batchRequest.Token;
+            bool resuming=run.Stage==BatchStage.ReadyToResume || run.Stage==BatchStage.AwaitingResume;
             var action=run.Observe(sample,BatchTime);
+            if(resuming && run.Stage==BatchStage.Waiting) {
+                // Retry this track, including a failed catalog lookup from the
+                // previous run. Never trigger another Resume from a lookup.
+                if(!loading && !checking && !Sources.Complete(result))Fetch(false);
+                else nextCheck=DateTime.UtcNow;
+            }
             if(!run.Active) {FinishBatch();return;}
             if(action==BatchAction.Check)CheckBatchCache(sample,run,token);
-            else if(action==BatchAction.Next || action==BatchAction.Pause) {
+            else if(action==BatchAction.Next || action==BatchAction.Pause || action==BatchAction.Resume) {
                 menu?.RefreshBatch();
                 bool ok=false;
                 try {
-                    ok=await player.SendBatchCommand(sample,action==BatchAction.Pause,token);
+                    ok=await player.SendBatchCommand(sample,action,token);
                 } catch { /* No blind retries after a transport error. */ }
                 if(token.IsCancellationRequested || batch!=run || closing)return;
                 run.CommandFinished(ok,BatchTime);

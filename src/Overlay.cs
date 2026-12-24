@@ -270,8 +270,9 @@ namespace AirLyrics
                     if(++misses>=3 && track!=null) {
                         idleSince=DateTime.UtcNow;lookup?.Cancel();track=null;key="";result=null;adjustment=0;
                         clock.Reset();transition.Reset();lastReference=null;
-                        nextCheck=DateTime.MaxValue;menu?.RefreshBatch();Draw();
+                        nextCheck=DateTime.MaxValue;Draw();
                     }
+                    menu?.RefreshBatch();
                     return;
                 }
                 misses=0;

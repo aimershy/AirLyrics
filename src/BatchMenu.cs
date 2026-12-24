@@ -18,9 +18,10 @@ namespace AirLyrics
             const string StopIcon="M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M9 9 H15 V15 H9 Z";
             const string BatchNotice="轻词只处理 Apple Music 当前播放队列。每首歌都会实际播放。";
             Press batchButton,batchStart;
-            TextBlock batchCount,batchMessage,batchHint;
+            TextBlock batchCount,batchMessage,batchHint,batchStartLabel;
             StackPanel batchLines;
             bool? showingStop;
+            BatchStartMode? shownEntry;
 
             Press BatchRow()
             {
@@ -39,9 +40,9 @@ namespace AirLyrics
             internal void RefreshBatch()
             {
                 if(done || batchButton==null)return;
-                PaintBatch(host.BatchActive,host.BatchCount,host.BatchStatus,host.CanStartBatch);
+                PaintBatch(host.BatchActive,host.BatchCount,host.BatchStatus,host.BatchEntry);
             }
-            void PaintBatch(bool active,int count,string message,bool ready)
+            void PaintBatch(bool active,int count,string message,BatchStartMode entry)
             {
                 if(showingStop!=active) {
                     showingStop=active;
@@ -68,15 +69,40 @@ namespace AirLyrics
                     AutomationProperties.SetItemStatus(batchButton,(value+" "+message).Trim());
                 }
                 batchMessage.Visibility=message.Length>0?Visibility.Visible:Visibility.Collapsed;
-                if(batchStart!=null && sheet.Visibility==Visibility.Visible && batchStart.IsDescendantOf(sheet)) {
-                    batchStart.IsEnabled=ready && !active;
-                    batchHint.Visibility=ready?Visibility.Collapsed:Visibility.Visible;
-                }
+                if(batchStart!=null && sheet.Visibility==Visibility.Visible && batchStart.IsDescendantOf(sheet))
+                    PaintBatchEntry(active?BatchStartMode.Busy:entry);
+            }
+
+            void PaintBatchEntry(BatchStartMode entry)
+            {
+                // Keep the consent label stable between pressing and releasing the button.
+                if(shownEntry==entry || batchStart.IsPressed)return;
+                shownEntry=entry;
+                bool resume=entry==BatchStartMode.Resume;
+                string hint=entry switch {
+                    BatchStartMode.CacheOff=>T("请先开启「缓存苹果逐字歌词」。"),
+                    BatchStartMode.CacheBusy=>T("正在准备本机缓存，请稍候。"),
+                    BatchStartMode.NoSession=>T("未检测到当前曲目，请先在 Apple Music 播放一首歌。"),
+                    BatchStartMode.NoDuration=>T("正在等待 Apple Music 提供歌曲时长。"),
+                    BatchStartMode.Modes=>T("请在 Apple Music 中关闭随机播放和循环播放。"),
+                    BatchStartMode.ManualPlay=>T("请在 Apple Music 中点播放，再开始缓存。"),
+                    BatchStartMode.Resume=>T("继续播放后会重新核对这首歌，不会直接跳过。"),
+                    BatchStartMode.Ready=>"",
+                    _=>T("正在处理，请稍候。")
+                };
+                batchStartLabel.Text=T(resume?"继续播放并缓存":"开始自动切歌");
+                batchHint.Text=hint;
+                batchHint.Foreground=resume?Ink(Dark?"#FF94C6FF":"#FF145FAF"):dim;
+                batchHint.Visibility=hint.Length==0?Visibility.Collapsed:Visibility.Visible;
+                batchStart.IsEnabled=resume || entry==BatchStartMode.Ready;
+                AutomationProperties.SetName(batchStart,batchStartLabel.Text);
+                AutomationProperties.SetHelpText(batchStart,hint);
             }
 
             void ShowBatch()
             {
                 sheet.Children.Clear();
+                shownEntry=null;
                 var panel=new DockPanel {Margin=new Thickness(17,17,17,16)};
                 var pop=Box(Ink(Dark?"#FF30323B":"#FFF8FAFE"),18,panel);
                 pop.Margin=new Thickness(15);pop.MaxWidth=Math.Max(1,Width-30);pop.VerticalAlignment=VerticalAlignment.Center;
@@ -98,6 +124,7 @@ namespace AirLyrics
                 var actions=new DockPanel {Margin=new Thickness(0,14,0,0)};
                 Press Command(string key,string tag,Action run,bool primary) {
                     var label=Text(T(key),13,primary?Brushes.White:fg,true);
+                    if(primary)batchStartLabel=label;
                     label.TextAlignment=TextAlignment.Center;
                     var face=Box(primary?Ink("#FF0869D6"):mute,9,label);
                     face.Height=36;
@@ -111,17 +138,22 @@ namespace AirLyrics
                 DockTo(actions,cancel);
                 batchStart=Command("开始自动切歌","batch-start",()=>{
                     if(done || sheet.Visibility!=Visibility.Visible || !batchStart.IsEnabled ||
-                        host.BatchActive || !host.CanStartBatch)return;
+                        !shownEntry.HasValue || !batchStart.IsDescendantOf(sheet))return;
+                    var shown=shownEntry.Value;
+                    if(host.BatchActive || shown!=host.BatchEntry) {
+                        RefreshBatch();
+                        return;
+                    }
                     // Make room for progress inside the open menu, even at the bottom of the screen.
                     if(IsVisible && ActualHeight>0)MaxHeight=Math.Min(MaxHeight,ActualHeight);
                     sheet.Visibility=Visibility.Collapsed;
-                    host.StartBatch();
+                    host.StartBatch(shown);
                     RefreshBatch();
                     if(batchButton.IsVisible)batchButton.BringIntoView();
                 },true);
                 actions.Children.Add(batchStart);
                 DockTo(panel,actions,Dock.Bottom);
-                batchHint=Paragraph("请先开启苹果逐字歌词缓存并播放歌曲。",red,12.5);
+                batchHint=Paragraph("",dim,12.5);
                 batchHint.Margin=new Thickness(0,9,0,0);
                 DockTo(panel,batchHint,Dock.Bottom);
 
@@ -140,12 +172,12 @@ namespace AirLyrics
                 }
                 Step("1","手动打开 Apple Music 歌词面板。");
                 Step("2","关闭随机播放、循环播放和自动播放。");
-                Step("3","从想缓存的第一首歌开始播放。");
+                Step("3","选好要缓存的第一首歌。");
                 var instructions=Box(Ink(Dark?"#10FFFFFF":"#0D0869D6"),12,steps);
                 instructions.Margin=new Thickness(0,12,0,12);
                 body.Children.Add(instructions);
                 body.Children.Add(Paragraph("核实并缓存 Apple Music 原版逐字歌词后，才会切到下一首。",fg));
-                var timeout=Paragraph("等 20 秒仍没有原版逐字歌词，轻词会停止批量缓存并尝试暂停当前歌曲。请手动处理后重新开始。",dim,12.5);
+                var timeout=Paragraph("等待 20 秒或临近曲末仍未核实，轻词会停止批量缓存并尝试暂停。请检查后手动重试。",dim,12.5);
                 timeout.Margin=new Thickness(0,7,0,0);
                 body.Children.Add(timeout);
                 var details=new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
