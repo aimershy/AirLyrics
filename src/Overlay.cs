@@ -96,7 +96,7 @@ namespace AirLyrics
                 Draw();Poll();tick.Start();poll.Start();life.Start();
             };
             Closed+=(s,e)=>{
-                closing=true; life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();
+                closing=true; life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged;
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
                 menu?.Close();icon?.Dispose();
@@ -129,12 +129,12 @@ namespace AirLyrics
             prefs.Size=Math.Min(60,Math.Max(18,prefs.Size+amount));
             SizeOverlay(true);SavePosition();Flash(T("字号")+"  "+prefs.Size);
         }
-        void SetAutoLoadApple(bool enabled)
+        void SetOpenApplePanel(bool enabled)
         {
-            prefs.AutoLoadApple=enabled;
+            prefs.OpenApplePanel=enabled;
             if(ephemeral)return;
             if(!enabled)panelRequest?.Cancel();
-            else if(track!=null && result?.Source!="本地文件" && result?.Source!="Apple Music")Fetch(false);
+            else if(track!=null && !loading && result?.Song==null)Fetch(false);
         }
         void SetHighlight(bool enabled)
         {
@@ -185,7 +185,7 @@ namespace AirLyrics
             }
             // Delayed Apple cache writes are common after a skip. Back off once
             // external word timing is already available. This never uses the network.
-            int delay=7;
+            int delay=referenceChecks<3 ? 7 : referenceChecks<5 ? 20 : 60;
             if(words && lastReference!=null)delay=60;
             else if(referenceChecks==0)delay=2;
             else if(words)delay=Math.Min(60,6<<Math.Min(4,referenceChecks-1));
@@ -280,13 +280,13 @@ namespace AirLyrics
             }
             finally { reading=false; }
         }
-        async Task<MatchResult> CheckPanel(Track t,CancellationToken token,bool allowOpen)
+        async Task<MatchResult> CheckPanel(Track t,CancellationToken token)
         {
-            if(ephemeral || !prefs.AutoLoadApple || closing)return null;
+            if(ephemeral || !prefs.OpenApplePanel || closing)return null;
             using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
             panelRequest=request;
             try {
-                var match=await appleLoader.Load(t,sources,request.Token,allowOpen,previousAppleId);
+                var match=await appleLoader.Load(t,sources,request.Token,previousAppleId);
                 return request.IsCancellationRequested ? null : match;
             }
             catch(Exception) when (!token.IsCancellationRequested) {return null;}
@@ -312,14 +312,11 @@ namespace AirLyrics
                 token.ThrowIfCancellationRequested();
                 if(track==null || closing)return;
                 t=track;
-                MatchResult match=null;
-                if(!ephemeral && prefs.AutoLoadApple && string.IsNullOrEmpty(local)) {
-                    match=await Task.Run(()=>sources.Recheck(t,token),token);
-                    token.ThrowIfCancellationRequested();
-                    if(match==null)match=await CheckPanel(t,token,true);
-                }
+                var match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
                 token.ThrowIfCancellationRequested();
-                if(match==null)match=await Task.Run(()=>sources.Resolve(t,local,network,refresh,token),token);
+                // Optional compatibility fallback only. The default lookup never touches the player's UI.
+                if(match?.Song==null && prefs.OpenApplePanel && t.Playing && string.IsNullOrEmpty(local))
+                    match=await CheckPanel(t,token)??match;
                 if(token.IsCancellationRequested || closing)return;
                 result=match;
                 Draw();
@@ -346,11 +343,10 @@ namespace AirLyrics
             bool auto=prefs.AutoSync;
             double position=clock.Seconds+TotalAdvance;
             try {
-                // Retry slow or manually opened panels without toggling either sidebar.
-                var visible=current?.Song==null ? await CheckPanel(t,token,false) : null;
+                // Rechecks are always local. Never walk a WinUI tree on a timer.
                 token.ThrowIfCancellationRequested();
                 var update=await Task.Run(()=>{
-                    var native=visible??sources.Recheck(t,token);
+                    var native=sources.Recheck(t,token);
                     double shift=0,scale=1;
                     var aligned=current;
                     if(native?.Song!=null && (current?.Song==null || native.Song!=reference)) {

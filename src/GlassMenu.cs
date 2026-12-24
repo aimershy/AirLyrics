@@ -76,9 +76,9 @@ namespace AirLyrics
                 Rule(display);display.Children.Add(Toggle("panel",Contrast,T("半透明底色"),()=>p.Panel,v=>p.Panel=v));
 
                 var extra=Group();
-                var appleLyrics=Toggle("apple-lyrics",LyricsPanel,T("自动加载 Apple Music 歌词"),
-                    ()=>p.AutoLoadApple,v=>host.SetAutoLoadApple(v));
-                appleLyrics.ToolTip=T("缺少本机歌词时，短暂打开 Apple Music 歌词面板，加载后恢复。");
+                var appleLyrics=Toggle("apple-lyrics",LyricsPanel,T("自动展开歌词面板"),
+                    ()=>p.OpenApplePanel,host.SetOpenApplePanel);
+                appleLyrics.ToolTip=T("本机和联网均未匹配到歌词时，短暂展开 Apple Music 歌词侧栏。\n这可能影响播放器响应，建议保持关闭。");
                 extra.Children.Add(appleLyrics);
                 Rule(extra);
                 var autoSync=Toggle("auto-sync",Sync,T("自动校准"),()=>p.AutoSync,v=>host.SetAutoSync(v));

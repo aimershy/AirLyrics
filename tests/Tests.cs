@@ -214,6 +214,7 @@ namespace AirLyrics {
             var w=new Overlay(true);
             w.ConfigureTest(false);
             ClockTests.Run();
+            PlaybackTests.Run();
             UpgradeTests.Run();
             PanelTests.Run();
             KrcTests.Run();

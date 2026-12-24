@@ -8,6 +8,7 @@ namespace AirLyrics
     internal interface IApplePanel
     {
         bool Available {get;}
+        bool Responsive {get;}
         int LyricsState {get;}
         int QueueState {get;}
         void ToggleLyrics();
@@ -17,50 +18,60 @@ namespace AirLyrics
 
     internal sealed class AppleLoader
     {
-        readonly SemaphoreSlim serial=new SemaphoreSlim(1,1);
+        int busy;
+        volatile bool suspended;
         const int Off=0,On=1;
 
-        static IApplePanel Connect()
+        static IApplePanel Connect(CancellationToken token)
         {
             foreach(var process in Process.GetProcessesByName("AppleMusic")) {
                 using(process) {
                     if(!PlayerLifetime.IsPlayer(process) || process.MainWindowHandle==IntPtr.Zero)continue;
-                    return new ApplePanel(process);
+                    return new ApplePanel(process,token);
                 }
             }
             return null;
         }
 
-        // Keep UI Automation calls off WPF's dispatcher. A short-lived MTA
-        // worker may finish restoring the panel even when the overlay exits.
-        internal async Task<MatchResult> Load(Track expected,Sources sources,CancellationToken token,
-            bool allowOpen=true,string previousId=null)
+        // Never queue panel visits. If a native provider stops responding, stop
+        // using it for this run and let lyrics continue without waiting for COM.
+        internal async Task<MatchResult> Load(Track expected,Sources sources,CancellationToken cancellation,
+            string previousId=null)
         {
-            await serial.WaitAsync(token).ConfigureAwait(false);
+            if(suspended || cancellation.IsCancellationRequested || Interlocked.Exchange(ref busy,1)!=0)return null;
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            var token=deadline.Token;
+            var done=new TaskCompletionSource<MatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker=new Thread(()=>{
+                MatchResult match=null;
+                try {
+                    using var player=new Playback();
+                    bool StillCurrent() {
+                        if(token.IsCancellationRequested)return false;
+                        var read=player.ReadFresh();
+                        return read.Wait(700,token) && expected.SameRecording(read.Result) &&
+                            read.Result.Playing && !token.IsCancellationRequested;
+                    }
+                    if(StillCurrent()) {
+                        var panel=Connect(token);
+                        match=Read(panel,rows=>sources.MatchPanel(expected,rows,token,previousId),token);
+                        if(panel!=null && !panel.Responsive)suspended=true;
+                        if(match!=null && StillCurrent())sources.RememberApple(expected,match);
+                        else match=null;
+                    }
+                } catch(OperationCanceledException) { match=null; }
+                catch { match=null; suspended=true; }
+                finally {Interlocked.Exchange(ref busy,0);done.TrySetResult(match);}
+            }) {Name="Apple Music lyric panel",IsBackground=true};
             try {
-                var done=new TaskCompletionSource<MatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var worker=new Thread(()=>{
-                    MatchResult match=null;
-                    try {
-                        var player=new Playback();
-                        bool StillCurrent() {
-                            if(token.IsCancellationRequested)return false;
-                            var read=player.Read();
-                            return read.Wait(700,token) && expected.SameRecording(read.Result) && !token.IsCancellationRequested;
-                        }
-                        if(StillCurrent()) {
-                            match=Read(Connect(),rows=>sources.MatchPanel(expected,rows,token,previousId),
-                                token,allowOpen?2000:0,allowOpen);
-                            if(match!=null && StillCurrent())sources.RememberApple(expected,match);
-                            else match=null;
-                        }
-                    } catch { match=null; /* The normal cache and online fallback can still run. */ }
-                    finally {done.TrySetResult(match);}
-                }) {Name="Apple Music lyric panel"};
                 worker.SetApartmentState(ApartmentState.MTA);
                 worker.Start();
-                return await done.Task.ConfigureAwait(false);
-            } finally {serial.Release();}
+            } catch {Interlocked.Exchange(ref busy,0);throw;}
+            var timer=Task.Delay(3300,token);
+            var winner=await Task.WhenAny(done.Task,timer).ConfigureAwait(false);
+            if(winner!=done.Task && !cancellation.IsCancellationRequested)suspended=true;
+            deadline.Cancel();
+            return winner==done.Task && !cancellation.IsCancellationRequested ? done.Task.Result : null;
         }
 
         // Only undo our own transition. Leave an already-open panel alone, and
@@ -68,7 +79,7 @@ namespace AirLyrics
         internal static MatchResult Read(IApplePanel panel,Func<string[],MatchResult> match,
             CancellationToken token,int budgetMs=2000,bool allowOpen=true)
         {
-            if(panel==null || token.IsCancellationRequested || !panel.Available)return null;
+            if(panel==null || token.IsCancellationRequested || !panel.Responsive || !panel.Available)return null;
             int initial=panel.LyricsState,queue=panel.QueueState;
             if(initial!=On && (!allowOpen || initial!=Off || (queue!=Off && queue!=On)))return null;
             bool opened=false,observed=false;
@@ -82,20 +93,23 @@ namespace AirLyrics
                 }
                 do {
                     token.ThrowIfCancellationRequested();
+                    if(!panel.Responsive)return null;
                     if(panel.LyricsState==On) {
                         observed=true;
+                        // Give the player time to populate the panel. Sample it
+                        // only once, even if no matching timed file is present.
+                        if(opened && budgetMs>0)token.WaitHandle.WaitOne(Math.Min(budgetMs,600));
+                        token.ThrowIfCancellationRequested();
+                        if(!panel.Responsive || panel.LyricsState!=On)return null;
                         var cues=panel.Cues();
-                        if(cues.Length>0) {
-                            var found=match(cues);
-                            if(found!=null)return found;
-                        }
-                    } else if(observed || !opened)break;
-                    if(timer.ElapsedMilliseconds>=budgetMs)break;
-                    Thread.Sleep(115);
+                        return cues.Length>0 ? match(cues) : null;
+                    }
+                    if(!opened || timer.ElapsedMilliseconds>=budgetMs)break;
+                    Thread.Sleep(125);
                 } while(timer.ElapsedMilliseconds<budgetMs);
                 return null;
             } finally {
-                if(opened) {
+                if(opened && panel.Responsive) {
                     try {
                         // Toggle is asynchronous on some WinUI versions.
                         for(int i=0;!observed && panel.LyricsState==Off && i<6;i++)Thread.Sleep(40);

@@ -10,7 +10,8 @@ namespace AirLyrics
             public bool Available {get;set;}=true;
             public int LyricsState {get;set;}
             public int QueueState {get;set;}
-            public int Changes;
+            public bool Responsive {get;set;}=true;
+            public int Changes,Reads;
             public Action OnOpen;
             public void ToggleLyrics() {
                 Changes++;LyricsState=1-LyricsState;
@@ -18,7 +19,7 @@ namespace AirLyrics
                 if(LyricsState==1)OnOpen?.Invoke();
             }
             public void ToggleQueue() {Changes++;QueueState=1-QueueState;LyricsState=0;}
-            public string[] Cues()=>new[]{"first","second","third"};
+            public string[] Cues(){Reads++;return new[]{"first","second","third"};}
         }
         static void Check(bool ok,string label)
         {
@@ -46,6 +47,11 @@ namespace AirLyrics
             var user=new Panel();
             AppleLoader.Read(user,rows=>{user.ToggleQueue();return null;},CancellationToken.None,0);
             Check(user.Changes==2 && user.QueueState==1,"respect manual change");
+            var hung=new Panel{Responsive=false};
+            Check(Read(hung)==null && hung.Changes==0 && hung.Reads==0,"never touch hung windows");
+            var slow=new Panel{LyricsState=1};
+            Check(AppleLoader.Read(slow,rows=>null,CancellationToken.None,800)==null &&
+                  slow.Reads==1 && slow.Changes==0,"only one bounded sample");
             var timeout=new Panel();
             Check(AppleLoader.Read(timeout,rows=>null,CancellationToken.None,0)==null &&
                 timeout.LyricsState==0 && timeout.Changes==2,"close on timeout");

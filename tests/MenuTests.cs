@@ -37,12 +37,13 @@ namespace AirLyrics
                 }
                 var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
                 var legacy=serializer.Deserialize<Preferences>("{}");
-                if(!p.AutoLoadApple || !legacy.AutoLoadApple)
-                    throw new Exception("Apple lyrics must default on with new and legacy settings");
+                var upgraded=serializer.Deserialize<Preferences>("{\"AutoLoadApple\":true}");
+                if(p.OpenApplePanel || legacy.OpenApplePanel || upgraded.OpenApplePanel)
+                    throw new Exception("Apple sidebar must default off for new and upgraded settings");
                 if(!p.AutoSync || !legacy.AutoSync)
                     throw new Exception("automatic sync must default on with new and legacy settings");
-                var appleTitles=new[]{"自动加载 Apple Music 歌词","自動載入 Apple Music 歌詞",
-                    "Auto-load Apple Music lyrics","Apple Music の歌詞を自動取得"};
+                var appleTitles=new[]{"自动展开歌词面板","自動展開歌詞面板",
+                    "Auto-open lyrics panel","歌詞パネルを自動で開く"};
                 var appleTips=new HashSet<string>();
                 var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
                 var syncTips=new HashSet<string>();
@@ -59,7 +60,7 @@ namespace AirLyrics
                         !(sync.ToolTip is string tip) || string.IsNullOrWhiteSpace(tip) || !syncTips.Add(tip))
                         throw new Exception("automatic sync localization or initial state "+code);
                     var apple=All(Surface).OfType<Press>().Single(b=>(string)b.Tag=="apple-lyrics");
-                    if(!apple.IsEnabled || AutomationProperties.GetItemStatus(apple)!="1" ||
+                    if(!apple.IsEnabled || AutomationProperties.GetItemStatus(apple)!="0" ||
                         AutomationProperties.GetName(apple)!=appleTitles[k] ||
                         !All(apple).OfType<TextBlock>().Any(b=>b.Text==appleTitles[k]) ||
                         !(apple.ToolTip is string hint) || !hint.Contains("Apple Music") || !appleTips.Add(hint) ||
@@ -68,11 +69,11 @@ namespace AirLyrics
                     bool initialOnline=p.OnlineEnabled;
                     Flush();
                     Click("apple-lyrics");
-                    if(p.AutoLoadApple || !dirty || AutomationProperties.GetItemStatus(apple)!="0" ||
-                        serializer.Deserialize<Preferences>(serializer.Serialize(p)).AutoLoadApple)
-                        throw new Exception("disabled Apple lyrics switch not retained");
+                    if(!p.OpenApplePanel || !dirty || AutomationProperties.GetItemStatus(apple)!="1" ||
+                        !serializer.Deserialize<Preferences>(serializer.Serialize(p)).OpenApplePanel)
+                        throw new Exception("explicit Apple sidebar opt-in not retained");
                     Click("apple-lyrics");
-                    if(!p.AutoLoadApple || AutomationProperties.GetItemStatus(apple)!="1" ||
+                    if(p.OpenApplePanel || AutomationProperties.GetItemStatus(apple)!="0" ||
                         !p.AutoSync || p.OnlineEnabled!=initialOnline)
                         throw new Exception("Apple lyrics switch must be independent of online search and auto-sync");
                     for(int i=0;i<Palette.Count;i++){
@@ -126,7 +127,7 @@ namespace AirLyrics
                     var range=All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="spacing");
                     range.Value=7.5;
                     var restored=serializer.Deserialize<Preferences>(serializer.Serialize(p));
-                    if(!restored.AutoLoadApple || !restored.AutoSync || restored.Theme!=9 ||
+                    if(restored.OpenApplePanel || !restored.AutoSync || restored.Theme!=9 ||
                         restored.Locale!=code || restored.Spacing!=7.5)throw new Exception("saved preferences");
                     if(restored.FontName!="Consolas" || restored.LineGap!=48 || restored.GlobalAdvance!=.25 ||
                         restored.Adjustments[host.key]!=-.05)throw new Exception("calibration and type settings");
