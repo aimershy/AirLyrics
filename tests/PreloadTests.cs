@@ -34,32 +34,39 @@ namespace AirLyrics
             return "{\"results\":["+item+Id+"}"+(ambiguous ? ","+item+"92001050}" : "")+"]}";
         }
 
-        static async Task LongerHeader(string root)
+        static async Task HeaderOffsets(string root,bool shorter)
         {
-            var track=new Track {Title="Synthetic Signal",Artist="Test Voice",Album="Timing Samples",Duration=259};
+            var track=new Track {Title="Synthetic Signal",Artist="Test Voice",Album="Timing Samples",
+                Duration=shorter ? 200 : 259};
             var json=new JavaScriptSerializer();
-            string catalog=json.Serialize(new {results=new[] {
-                new {trackId=92000001,trackName=track.Title,artistName=track.Artist,
-                    collectionName=track.Album,trackTimeMillis=259973}
-            }});
+            object Row(long number,string album)=>new {trackId=number,trackName=track.Title,artistName=track.Artist,
+                collectionName=album,trackTimeMillis=(int)track.Duration*1000+973};
+            int last=shorter ? 186 : 252;
 
-            async Task Verify(string name,bool cachedOnly,bool accept=false,string duration="263.747",
-                string lineEnd="11",string wordEnd="11",string id=Id)
+            async Task Verify(string name,bool cachedOnly,bool accept=false,string duration=null,
+                string lineEnd="11",string wordEnd="11",string id=Id,bool explicitId=true,
+                string album=null,bool twoReleases=false)
             {
+                duration=duration??(shorter ? "198.387" : "263.747");
+                var exact=Row(92000001,album??track.Album);
+                string catalog=json.Serialize(new {results=twoReleases
+                    ? new[]{Row(92000002,"Other Release"),exact} : new[]{exact}});
                 string folder=Path.Combine(root,cachedOnly?"retained":"live",name);
                 string apple=Directory.CreateDirectory(Path.Combine(folder,"apple")).FullName;
                 string file=Path.Combine(apple,"syllable-lyrics-original.json"),links=Path.Combine(folder,"links.json");
-                Sources New()=>new Sources(apple,links,words:new AppleWordCache(Path.Combine(folder,"private")));
+                AppleWordCache Store()=>new AppleWordCache(Path.Combine(folder,"private"));
+                Sources New()=>new Sources(apple,links,words:Store());
                 // Keep the final row in bounds even when an earlier line or word overruns.
                 string ttml=$"<tt><body dur='{duration}s'><p begin='8s' end='{lineEnd}s'>"+
                     $"<span begin='8s' end='9s'>First</span> <span begin='9.24s' end='{wordEnd}s'>row</span></p>"+
-                    "<p begin='250s' end='252.957s'><span begin='250s' end='251s'>Last</span> "+
-                    "<span begin='251.125s' end='252.957s'>row</span></p></body></tt>";
+                    $"<p begin='{last-2}s' end='{last}.957s'><span begin='{last-2}s' end='{last-1}s'>Last</span> "+
+                    $"<span begin='{last-1}.125s' end='{last}.957s'>row</span></p></body></tt>";
                 File.WriteAllText(file,json.Serialize(new {data=new[] {
-                    new {id,type="syllable-lyrics",attributes=new {playParams=new {catalogId=id},ttml}}
+                    new {id,type="syllable-lyrics",attributes=new {playParams=new {catalogId=explicitId?id:null},ttml}}
                 }}));
                 if(cachedOnly) {
-                    Check((await New().Preload(None)).Stored==1,name+" preloaded by ID only");
+                    int expected=explicitId && !string.IsNullOrEmpty(id) ? 1 : 0;
+                    Check((await New().Preload(None)).Stored==expected,name+" preload requires a catalog ID");
                     File.Delete(file);
                 }
                 var src=New();
@@ -72,13 +79,18 @@ namespace AirLyrics
                 };
                 var match=await src.Resolve(track,null,true,false,None,lookup);
                 if(!accept) {
-                    Check(match?.Song==null && !src.BatchSaved(track,None) && !File.Exists(links),
+                    Check(match?.Song==null && !src.BatchSaved(track,None) &&
+                        src.BatchCache(track,None)==SavedLyrics.None && !File.Exists(links),
                         name+" cannot bind or advance");
                     return;
                 }
-                bool Original(MatchResult m)=>Sources.Complete(m) && m.VerifiedApple && m.Song.Id==Id &&
-                    m.Song.Lines.Count==2 && m.Song.Lines[1].Words[1].End==252.957;
-                Check(queries==1 && Original(match) && src.BatchSaved(track,None),name+" verified original");
+                bool Unchanged(Lyrics song)=>song?.Id==Id && song.Lines.Count==2 &&
+                    song.Duration==double.Parse(duration,System.Globalization.CultureInfo.InvariantCulture) &&
+                    song.Lines[1].Words[1].End==(shorter ? 186.957 : 252.957);
+                bool Original(MatchResult m)=>Sources.Complete(m) && m.VerifiedApple && Unchanged(m.Song);
+                Check(queries==1 && Original(match) && Unchanged(Store().Load(Id)) &&
+                    src.BatchSaved(track,None) && src.BatchCache(track,None)==SavedLyrics.Word,
+                    name+" verified original and encrypted readback");
                 if(!cachedOnly)File.Delete(file);
                 var replay=New();
                 Check(Original(await replay.Resolve(track,null,false,false,None)) && replay.BatchSaved(track,None),
@@ -86,6 +98,21 @@ namespace AirLyrics
             }
 
             foreach(bool cachedOnly in new[]{false,true}) {
+                if(shorter) {
+                    // The body ends 1.613 s early, but vocals end another 11.43 s before that.
+                    // The existing end-of-vocals exception must not explain the match.
+                    await Verify("short-header",cachedOnly,accept:true);
+                    await Verify("two-percent",cachedOnly,accept:true,duration:"196");
+                    await Verify("too-short",cachedOnly,duration:"195.999");
+                    await Verify("line-overrun",cachedOnly,lineEnd:"200.001");
+                    await Verify("word-overrun",cachedOnly,wordEnd:"200.001");
+                    await Verify("no-id",cachedOnly,id:null);
+                    await Verify("resource-id-only",cachedOnly,explicitId:false);
+                    await Verify("other-release",cachedOnly,id:"92000002",twoReleases:true);
+                    await Verify("wrong-album",cachedOnly,album:"Other Release");
+                    await Verify("missing-album",cachedOnly,album:"");
+                    continue;
+                }
                 await Verify("bounded",cachedOnly,accept:true);
                 await Verify("too-long",cachedOnly,duration:"264.001");
                 await Verify("late-line",cachedOnly,lineEnd:"259.001");
@@ -157,7 +184,8 @@ namespace AirLyrics
 
         static async Task Exercise(string root)
         {
-            await LongerHeader(root);
+            await HeaderOffsets(Path.Combine(root,"longer"),false);
+            await HeaderOffsets(Path.Combine(root,"shorter"),true);
             await LineOriginals(Path.Combine(root,"mixed"),false);
             await LineOriginals(Path.Combine(root,"upgrade"),true);
             var store=new AppleWordCache(Path.Combine(root,"private"));

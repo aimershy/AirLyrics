@@ -2,7 +2,7 @@
 
 Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。日常播放时无需展开侧栏，切歌时自动查找 Apple Music 原版逐字歌词。支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
 
-**[下载 Windows x64 便携版 1.10.5](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.10.5-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.10.6](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.10.6-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -42,7 +42,7 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 3. 如果先显示了其他平台的歌词，轻词仍会留意苹果歌词文件的变化，并定期复查。核实完整的苹果逐字时间后，自动切回原版。关闭「自动校准」也能切换。
 4. 右键菜单顶部显示时间来源。「Apple Music · 逐字时间」表示使用 Apple Music 的逐字时间。若显示其他平台名称，说明时间由该平台提供。
 
-苹果歌词文件标注的总时长有时略长于歌曲。轻词会在确认曲目编号后，额外检查每行和每个字的实际时间。只有逐字时间可靠、所有时间点都在歌曲范围内，且多出的时长不超过 5 秒和歌曲时长的 2% 时，才会采用这一例外。原始逐字时间保持不变。
+苹果歌词文件标注的时长有时比播放器显示的时长稍短或稍长。从 1.10.6 起，轻词在已核实录音关联，或通过歌名、歌手、专辑和时长确定唯一苹果曲目编号后，可以接受两个方向的小幅偏差。此项检查要求时长相差不超过 5 秒且不超过曲长的 2%，逐字时间可靠，每行和每个字的起止时间都在歌曲范围内。轻词保留原始时间，不会拉伸歌词。
 
 **原版覆盖范围**　[Windows 媒体会话](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmediaproperties)没有提供歌词字段。[Apple 的歌曲信息](https://developer.apple.com/documentation/musickit/song/haslyrics)可以标明是否有歌词。若苹果没有在本机提供原版同步数据，轻词也没有保存过，就无法保证取得该曲的原版逐字时间。可启用「联网补充歌词」，也可手动导入自己的文件。
 
@@ -131,7 +131,7 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.10.5-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.10.6-win-x64.zip` 的 SHA-256 为
 
 ```text
 b1345889506b2f6e291eac9a38cd57202518f9bfeccbad975efce679c757c8ae

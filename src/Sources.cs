@@ -157,15 +157,15 @@ namespace AirLyrics
                 Math.Abs(song.Lines.Max(l=>l.End)-song.Duration)<1.35;
         }
 
-        // A lyric document can declare the running time of a slightly longer
-        // release. Accept that padding only for the exact Apple recording and
-        // only when all of the original, unscaled cues fit in this track.
-        static bool FitsCatalog(Track t,Lyrics song,string id)
+        // Apple can declare a slightly shorter or longer running time even when
+        // the last word precedes the end of the document. Only an exact release
+        // may use this exception, with every unscaled cue inside the recording.
+        static bool FitsCatalog(Track t,Lyrics song,string id,bool exactRelease=true)
         {
             if(string.IsNullOrEmpty(id) || song?.Id!=id)return false;
             if(FitsVerified(t,song))return true;
-            if(t==null || !(t.Duration>0 && song.Duration>t.Duration &&
-                song.Duration-t.Duration<=Math.Min(5,t.Duration*.02)))return false;
+            if(!exactRelease || t==null || !(t.Duration>0 && song.Duration>0 &&
+                Math.Abs(song.Duration-t.Duration)<=Math.Min(5,t.Duration*.02)))return false;
             bool Inside(double start,double end)=>start>=0 && start<end && end<=t.Duration;
             return song.Lines.All(l=>Inside(l.Start,l.End) && l.Words.All(w=>Inside(w.Start,w.End))) &&
                 WordQuality.Credible(song);
@@ -251,13 +251,15 @@ namespace AirLyrics
             foreach(var d in dirs) foreach(var item in Files(d.FullName,token)) yield return item;
         }
 
-        Entry[] Current(Track t, CancellationToken token,out bool needsId,string catalogId=null)
+        Entry[] Current(Track t, CancellationToken token,out bool needsId,NativeLookup request=null)
         {
             lock(gate) {
                 token.ThrowIfCancellationRequested();
                 // Never read unrelated HTTP cache entries. Bound work for very large libraries.
-                string expectedId=RememberedId(t)??catalogId;
-                string wanted=expectedId;
+                string expectedId=RememberedId(t)??request?.ExactId;
+                // A single non-album hit can guide the older-file scan, but it
+                // cannot authorize a duration exception for a different release.
+                string wanted=expectedId??(request?.Ids?.Length==1 ? request.Ids[0] : null);
                 var files = Files(cacheRoot,token).Where(f => f.Length > 10 && f.Length < 4194304)
                     .OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
                 var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -307,7 +309,7 @@ namespace AirLyrics
                 }
                 foreach(var key in index.Keys.Where(k=>!live.Contains(k)).ToArray())index.Remove(key);
                 if(olderIds.Count>files.Length+500)olderIds.Clear();
-                // A padded document may trigger a catalog lookup. Until its ID is
+                // A duration discrepancy may trigger a catalog lookup. Until its ID is
                 // corroborated it is not eligible for display or transcript matching.
                 needsId=expectedId==null && index.Values.Any(e=>!FitsVerified(t,e.Song) &&
                     FitsCatalog(t,e.Song,e.CatalogId));

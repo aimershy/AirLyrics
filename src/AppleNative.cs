@@ -60,6 +60,7 @@ namespace AirLyrics
             internal Func<Track,string,CancellationToken,Task<string>> Search=SearchCatalog;
             internal Func<Track,bool,CancellationToken,Task<MatchResult>> Fallback {get;set;}
             internal string[] Ids;
+            internal string ExactId;
             internal Lyrics Retained,LastSaved;
             internal string ReadId;
             internal int ReadRevision=-1;
@@ -132,13 +133,16 @@ namespace AirLyrics
             bool hk=IsHan(t.Artist);
             var first=await Read(hk?"hk":"us").ConfigureAwait(false);
             var match=MatchCatalog(t,first,Array.Empty<Item>());
-            if(match.Exact || (Online.Key(t.Album)=="" && match.Ids.Length==1) ||
-                !(hk || IsHan(t.Title) || IsHan(t.Album)))return match.Ids;
-            var second=await Read(hk?"us":"hk").ConfigureAwait(false);
-            return MatchCatalog(t,first,second).Ids;
+            if(!match.Exact && !(Online.Key(t.Album)=="" && match.Ids.Length==1) &&
+                (hk || IsHan(t.Title) || IsHan(t.Album))) {
+                var second=await Read(hk?"us":"hk").ConfigureAwait(false);
+                match=MatchCatalog(t,first,second);
+            }
+            request.ExactId=match.Exact && match.Ids.Length==1 ? match.Ids[0] : null;
+            return match.Ids;
         }
 
-        MatchResult Verified(Track t,NativeLookup request,Entry[] choices,string id,CancellationToken token)
+        MatchResult Verified(Track t,NativeLookup request,Entry[] choices,string id,CancellationToken token,bool exactRelease=false)
         {
             token.ThrowIfCancellationRequested();
             var native=Richest(choices,choices.FirstOrDefault(e=>e.Song.Id==id))?.Song;
@@ -151,8 +155,8 @@ namespace AirLyrics
                     request.ReadId=id;
                     request.ReadRevision=storeRevision;
                     var saved=wordCache.Load(id);
-                    if(!FitsCatalog(t,saved,id))saved=lineCache.Load(id);
-                    request.Retained=FitsCatalog(t,saved,id) ? saved : null;
+                    if(!FitsCatalog(t,saved,id,exactRelease))saved=lineCache.Load(id);
+                    request.Retained=FitsCatalog(t,saved,id,exactRelease) ? saved : null;
                 }
                 if(match!=null && request.LastSaved!=native) {
                     request.LastSaved=native;
@@ -193,8 +197,8 @@ namespace AirLyrics
             token.ThrowIfCancellationRequested();
             if(t.Duration<=0 || reference?.Source=="本地文件")return null;
             string saved=RememberedId(t);
-            var choices=Current(t,token,out bool needsId,request.Ids?.Length==1 ? request.Ids[0] : null);
-            if(saved!=null)return Verified(t,request,choices,saved,token);
+            var choices=Current(t,token,out bool needsId,request);
+            if(saved!=null)return Verified(t,request,choices,saved,token,exactRelease:true);
             // A preloaded file can outlive the player's copy. Only at playback,
             // and only with online search enabled, resolve the catalog number
             // from title + artist. No batch uploads or enumeration of private IDs.
@@ -209,12 +213,12 @@ namespace AirLyrics
                     token.ThrowIfCancellationRequested();
                     request.Ids=ids;
                 } catch {token.ThrowIfCancellationRequested();}
-                choices=Current(t,token,out _,request.Ids.Length==1 ? request.Ids[0] : null);
+                choices=Current(t,token,out _,request);
             }
             if(request.Ids?.Length>0) {
                 if(request.Ids.Length==1) {
                     string id=request.Ids[0];
-                    var match=Verified(t,request,choices,id,token);
+                    var match=Verified(t,request,choices,id,token,exactRelease:request.ExactId==id);
                     token.ThrowIfCancellationRequested();
                     if(match!=null && match.Song==request.Retained && match.Song.Id==id &&
                         long.TryParse(id,NumberStyles.None,CultureInfo.InvariantCulture,out var number) && number>0)
