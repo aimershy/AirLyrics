@@ -31,8 +31,10 @@ namespace AirLyrics
                         return BatchText("未确认恢复，请手动播放后重试","未確認恢復，請手動播放後重試",
                             "Play manually and try again","手動で再生してから再試行");
                     case BatchStage.Waiting:
-                        if(batch.HasLines)return string.Format(BatchText("已存逐行，等逐字 · {0} 秒","已存逐行，等逐字 · {0} 秒",
-                            "Lines saved · waiting {0}s","行を保存済み · 単語を待機 {0} 秒"),batch.Remaining(BatchTime));
+                        if(batch.FinalCheck)return BatchText("正在复核本曲缓存","正在複核本曲快取",
+                            "Checking saved lyrics","保存した歌詞を確認中");
+                        if(batch.HasLines)return string.Format(BatchText("已存逐行 · {0} 秒后切歌","已存逐行 · {0} 秒後切歌",
+                            "Lines saved · next in {0}s","行を保存済み · {0} 秒後に次の曲へ"),batch.Remaining(BatchTime));
                         return string.Format(BatchText("等待原版 · {0} 秒","等待原版 · {0} 秒",
                             "Checking · {0}s","原版を確認中 · {0} 秒"),batch.Remaining(BatchTime));
                     case BatchStage.SendingNext:
@@ -119,7 +121,7 @@ namespace AirLyrics
             int index=run.Index;
             var request=nativeLookup;
             var saved=SavedLyrics.None;
-            bool manual=result?.Source=="本地文件" && !loading && !checking;
+            bool manual=!run.FinalCheck && result?.Source=="本地文件" && !loading && !checking;
             try {
                 using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,lookup.Token);
                 var ct=linked.Token;

@@ -26,6 +26,37 @@ namespace AirLyrics
             return song;
         }
 
+        static void CheckTimingPriority(string folder)
+        {
+            const string id="8123456792";
+            Lyrics Timed(bool grid,int count) {
+                var song=new Lyrics {Id=id,Duration=20};
+                for(int row=0;row<3;row++) {
+                    double at=1+row*4;
+                    var line=new Line {Text="合成计时样本",Start=at,End=at+3};
+                    for(int i=0;i<count;i++) {
+                        double end=at+(grid ? .5 : .25+.125*i);
+                        line.Words.Add(new Word {Index=i,Length=i==count-1 ? line.Text.Length-i : 1,
+                            Start=at,End=end});
+                        at=end;
+                    }
+                    song.Lines.Add(line);
+                }
+                return song;
+            }
+            var cache=new AppleWordCache(folder);
+            var natural=Timed(false,4);
+            foreach(int count in new[]{4,6}) {
+                var grid=Timed(true,count);
+                Check(!WordQuality.Credible(grid) && WordQuality.Credible(natural),"synthetic timing fixtures");
+                Check(cache.Save(id,grid) && cache.Save(id,natural) && WordQuality.Credible(cache.Load(id)),
+                    "credible timing replaces equally or more densely tagged grids");
+                Check(!cache.Save(id,grid) && WordQuality.Credible(cache.Load(id)),
+                    "a dense grid cannot overwrite credible timing");
+                Check(cache.Remove(id),"remove timing fixture");
+            }
+        }
+
         static void CheckLineStore(string folder)
         {
             const string id="8123456789",other="8123456790";
@@ -170,6 +201,7 @@ namespace AirLyrics
                 Check(Directory.GetFiles(folder).Single()==unrelated && File.ReadAllText(unrelated)=="preserve" &&
                     File.ReadAllText(neighbor)=="untouched","clear only owned files");
                 CheckLineStore(folder);
+                CheckTimingPriority(folder);
                 Console.WriteLine("PASS encrypted Apple word and line caches, validation, quotas and scoped cleanup");
             }
             finally {

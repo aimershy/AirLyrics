@@ -123,10 +123,11 @@ namespace AirLyrics
                 var action=batch.Observe(t,now);
                 if(action==BatchAction.Check) {
                     verifications++;
-                    proof=position<=180;
-                    batch.Checked(batch.Index,now,proof);
+                    var saved=position<=180 ? SavedLyrics.Word : position==181 ? SavedLyrics.Line : SavedLyrics.None;
+                    proof=saved==SavedLyrics.Word || (saved==SavedLyrics.Line && batch.FinalCheck);
+                    batch.Checked(batch.Index,now,saved);
                 } else if(action==BatchAction.Next) {
-                    Check(proof && position<=180,"no skip for an unverified recording");
+                    Check(proof && position<=181,"only verified words or final line readback permit next");
                     proof=false;
                     next++;
                     batch.CommandFinished(true,now);
@@ -139,9 +140,9 @@ namespace AirLyrics
                     batch.Observe(t,now+=.42);
                 }
             }
-            Check(next==180 && pauses==1 && batch.Count==180 && position==181 &&
-                verifications>180 && batch.Stage==BatchStage.Paused,"automatic queue stops on the first missing song");
-            Console.WriteLine("PASS simulated queue: 180 verified advances, one pause on missing timing, no commands after stop");
+            Check(next==181 && pauses==1 && batch.Count==181 && position==182 &&
+                verifications>181 && batch.Stage==BatchStage.Paused,"automatic queue stops on the first missing song");
+            Console.WriteLine("PASS simulated queue: 180 word advances, one line advance, one pause without an original");
         }
 
         static void PausedStart()
@@ -187,8 +188,11 @@ namespace AirLyrics
                 Check(action==BatchAction.None || action==BatchAction.Check,"no skip after retry without proof");
                 b.Checked(b.Index,i);
             }
-            Check(b.Observe(Sample(),21)==BatchAction.Pause,"still missing stops on this song");
-            b.CommandFinished(true,21.1);
+            Check(b.Observe(Sample(),21)==BatchAction.Check && b.FinalCheck,
+                "final read waits 20 seconds from resumed playback");
+            b.Checked(b.Index,21.05,SavedLyrics.None);
+            Check(b.Observe(Sample(),21.1)==BatchAction.Pause,"still missing stops on this song");
+            b.CommandFinished(true,21.2);
             b.Observe(paused,21.5);
             Check(!b.Active && b.Stage==BatchStage.Paused && b.Observe(paused,22)==BatchAction.None,
                 "a second pause cannot auto-resume");
@@ -213,19 +217,79 @@ namespace AirLyrics
             Console.WriteLine("PASS paused batch: explicit resume, recheck current song, stop on miss or changed session");
         }
 
-        static void LineOnly()
+        static QueueBatch FinalRead(bool pending=false)
         {
             var run=new QueueBatch(Sample(),0);
             for(int i=1;i<20;i++) {
                 var action=run.Observe(Sample(),i);
-                Check(action==BatchAction.None || action==BatchAction.Check,"no skip on original line timing");
+                Check(!run.FinalCheck && (action==BatchAction.None || action==BatchAction.Check),
+                    "line timing must wait the full 20 seconds for words");
                 if(action==BatchAction.Check)run.Checked(run.Index,i,SavedLyrics.Line);
             }
-            Check(run.HasLines && run.Observe(Sample(),20)==BatchAction.Pause && run.Count==0,
-                "saved lines explain the pause but do not count as verified words");
-            run.CommandFinished(true,20.1);
-            run.Observe(Sample(playing:false),20.3);
-            Check(run.HasLines && run.Stage==BatchStage.Paused,"line notice survives pause acknowledgement");
+            Check(run.HasLines && run.Observe(Sample(),19.99)==BatchAction.Check && !run.FinalCheck,
+                "the last ordinary check does not authorize a line-only skip");
+            int previous=run.Index;
+            if(!pending)run.Checked(previous,19.99,SavedLyrics.Line);
+            Check(run.Observe(Sample(),20)==BatchAction.Check && run.FinalCheck && run.Checking &&
+                run.Index>previous && run.Count==0,"deadline supersedes both recent and pending checks");
+            if(pending) {
+                run.Checked(previous,20.01,SavedLyrics.Word);
+                Check(run.Observe(Sample(),20.02)==BatchAction.None && run.Checking && run.Count==0,
+                    "a late regular response cannot complete the final read");
+            }
+            return run;
+        }
+
+        static void LineOnly()
+        {
+            var run=FinalRead();
+            run.Checked(run.Index,20.1,SavedLyrics.Line);
+            Check(run.Observe(Sample(),20.2)==BatchAction.Next && run.Count==1,
+                "confirmed original lines advance once after the deadline");
+            Check(run.Observe(Sample(),20.3)==BatchAction.None && run.Count==1,"one outstanding line skip");
+            run.CommandFinished(true,20.4);
+            Check(run.Observe(Sample(),20.5)==BatchAction.None && run.Observe(Sample("B"),20.6)==BatchAction.None &&
+                !run.FinalCheck && !run.HasLines && run.Count==1,"new track starts a fresh wait");
+
+            run=FinalRead();
+            run.Checked(run.Index,20.1,SavedLyrics.Line);
+            Check(run.Observe(Sample(next:false),20.2)==BatchAction.None &&
+                run.Stage==BatchStage.End && run.Count==1,"count the final line-only track without skipping");
+
+            run=FinalRead(true);
+            run.Checked(run.Index,20.1,SavedLyrics.Word);
+            Check(run.Observe(Sample(),20.2)==BatchAction.Next && run.Count==1 && !run.HasLines,
+                "words arriving at the deadline advance once");
+
+            run=FinalRead(true);
+            run.Checked(run.Index,20.1,SavedLyrics.None);
+            Check(run.Observe(Sample(),20.2)==BatchAction.Pause && run.Count==0,
+                "deleted or unverified lines cannot authorize a skip");
+
+            run=FinalRead();
+            Check(run.Observe(Sample(),21.99)==BatchAction.None && run.Checking &&
+                run.Observe(Sample(),22)==BatchAction.Pause && run.Count==0,"bound a stalled final read to two seconds");
+            run.Checked(run.Index,22.1,SavedLyrics.Word);
+            Check(run.Observe(Sample(),22.2)==BatchAction.None && run.Count==0,
+                "a response after timeout cannot undo the pause");
+
+            run=FinalRead();
+            int stale=run.Index;
+            run.Invalidate();
+            run.Checked(stale,20.1,SavedLyrics.Line);
+            Check(!run.FinalCheck && !run.Checking && !run.HasLines && run.Count==0,
+                "rematching discards pending final read and stale line status");
+
+            run=new QueueBatch(Sample(),0);
+            run.Observe(Sample(),1);
+            run.Observe(Sample(),2);
+            run.Checked(run.Index,2,SavedLyrics.Line);
+            var ending=Sample();ending.Position=208;
+            Check(run.HasLines && run.Observe(ending,3)==BatchAction.Pause && !run.FinalCheck && run.Count==0,
+                "near the track end, lines cannot bypass the minimum wait");
+            run.CommandFinished(true,3.1);
+            run.Observe(Sample(playing:false),3.3);
+            Check(run.HasLines && run.Stage==BatchStage.Paused,"line notice survives early pause acknowledgement");
 
             run=new QueueBatch(Sample(),0);
             run.Observe(Sample(),1);
@@ -241,7 +305,7 @@ namespace AirLyrics
             run.Checked(run.Index,4,SavedLyrics.Word);
             Check(!run.HasLines && run.Observe(Sample(),4.1)==BatchAction.Next && run.Count==1,
                 "later verified words permit advance");
-            Console.WriteLine("PASS batch: line readback pauses, stale results ignored, upgrade permits next");
+            Console.WriteLine("PASS batch: final line readback, late words, timeout, early pause and stale callbacks");
         }
 
         static void Missing()
@@ -252,9 +316,12 @@ namespace AirLyrics
                 Check(b.Active && (action==BatchAction.None || action==BatchAction.Check),"never skip on a miss");
                 b.Checked(b.Index,i);
             }
-            Check(b.Observe(Sample(),20)==BatchAction.Pause && b.Count==0,"pause this song at timeout");
-            b.CommandFinished(true,20.1);
-            Check(b.Active && b.Observe(Sample(),20.3)==BatchAction.None,"pause acknowledgement required");
+            Check(b.Observe(Sample(),20)==BatchAction.Check && b.FinalCheck && b.Count==0,
+                "even a missing original gets a final read");
+            b.Checked(b.Index,20.1,SavedLyrics.None);
+            Check(b.Observe(Sample(),20.2)==BatchAction.Pause && b.Count==0,"pause without an original");
+            b.CommandFinished(true,20.3);
+            Check(b.Active && b.Observe(Sample(),20.4)==BatchAction.None,"pause acknowledgement required");
             b.Observe(Sample(playing:false),20.7);
             Check(b.Stage==BatchStage.Paused && b.Observe(Sample(),24)==BatchAction.None && !b.Active,
                 "do not resume automatically");

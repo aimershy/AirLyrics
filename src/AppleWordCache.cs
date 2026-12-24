@@ -78,8 +78,10 @@ namespace AirLyrics
             return lineOnly || song.Lines.Any(WordQuality.HasWords);
         }
 
-        (int Timed,int Words,int Translated) Quality(Lyrics song) =>
-            (lineOnly ? song.Lines.Count : song.Lines.Count(WordQuality.HasWords),song.Lines.Sum(l=>l.Words.Count),
+        // A dense, evenly divided grid can have more tags than genuine timing.
+        (bool Credible,int Timed,int Words,int Translated) Quality(Lyrics song) =>
+            (!lineOnly && WordQuality.Credible(song),lineOnly ? song.Lines.Count : song.Lines.Count(WordQuality.HasWords),
+                song.Lines.Sum(l=>l.Words.Count),
                 song.Lines.Count(l=>!string.IsNullOrWhiteSpace(l.Translation)));
 
         // Reject junctions in the entire path, including an existing parent of a new directory.

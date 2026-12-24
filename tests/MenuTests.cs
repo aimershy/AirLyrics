@@ -60,6 +60,8 @@ namespace AirLyrics
                 var batchNotices=new HashSet<string>();
                 var batchRules=new HashSet<string>();
                 var batchTimeouts=new HashSet<string>();
+                var lineWait=new[]{"等满 20 秒","等滿 20 秒","the full 20 seconds","20 秒待ってから"};
+                var imports=new[]{"手动导入","手動匯入","manual imports","手動で読み込んだ"};
                 var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
                 var syncTips=new HashSet<string>();
                 int k=0;
@@ -145,9 +147,10 @@ namespace AirLyrics
                     if(sheet.Visibility!=Visibility.Visible || batchStart.IsEnabled || batchHint.Visibility!=Visibility.Visible ||
                         shownEntry!=BatchStartMode.CacheOff || batchHint.Text!=T("请先开启「缓存苹果原版歌词」。") ||
                         !batchHint.Text.Contains(appleTitles[k]) || !copy.Contains(T(BatchRules)) ||
-                        !batchRules.Add(T(BatchRules)) || !copy.Contains(T(BatchTimeout)) ||
+                        !batchRules.Add(T(BatchRules)) || !T(BatchRules).Contains(lineWait[k]) ||
+                        !copy.Contains(T(BatchTimeout)) || !T(BatchTimeout).Contains(imports[k]) ||
                         AutomationProperties.GetName(batchStart)!=batchStarts[k] || !copy.Contains(T(BatchNotice)) ||
-                        !batchNotices.Add(T(BatchNotice)) || !batchTimeouts.Add(copy.Single(t=>t.Contains("20 "))) ||
+                        !batchNotices.Add(T(BatchNotice)) || !batchTimeouts.Add(T(BatchTimeout)) ||
                         !copy.Contains("1") || !copy.Contains("2") || !copy.Contains("3") || host.BatchActive || done)
                         throw new Exception("batch instructions and disabled start "+code);
                     Click("batch-cancel");

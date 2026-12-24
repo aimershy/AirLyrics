@@ -17,8 +17,8 @@ namespace AirLyrics
             const string QueueIcon="M3 5 H21 M3 11 H12 M3 17 H10 M15 11 L22 16 L15 21 Z";
             const string StopIcon="M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M9 9 H15 V15 H9 Z";
             const string BatchNotice="轻词只处理 Apple Music 当前播放队列。每首歌都会实际播放。";
-            const string BatchRules="只有核实并缓存 Apple Music 原版逐字歌词后才会切歌。原版逐行歌词单独保存，其他平台的补词不算原版。";
-            const string BatchTimeout="等待 20 秒或临近曲末仍未核实原版逐字歌词，即使已保存逐行歌词，轻词也会停止批量缓存并尝试暂停。";
+            const string BatchRules="只计入已核实并保存的 Apple Music 原版歌词。逐字歌词确认后即可切歌。若只有逐行歌词，等满 20 秒才计入本批并切歌。";
+            const string BatchTimeout="到时仍无可用原版，或等待期间已临近曲末，轻词会停止批量缓存并尝试暂停。其他平台补词和手动导入不算原版。";
             Press batchButton,batchStart;
             TextBlock batchCount,batchMessage,batchHint,batchStartLabel;
             StackPanel batchLines;

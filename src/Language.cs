@@ -73,14 +73,14 @@ namespace AirLyrics
                 "關閉隨機播放、重複播放和自動播放。","Turn off shuffle, repeat and autoplay.","シャッフル、リピート、自動再生をオフにします。"},
             ["选好要缓存的第一首歌。"]=new[]{
                 "選好要快取的第一首歌。","Select the first song you want to cache.","保存したい最初の曲を選びます。"},
-            ["只有核实并缓存 Apple Music 原版逐字歌词后才会切歌。原版逐行歌词单独保存，其他平台的补词不算原版。"]=new[]{
-                "只有核實並快取 Apple Music 原版逐字歌詞後才會切歌。原版逐行歌詞會另外儲存，其他平台補充的歌詞不算原版。",
-                "Only verified, cached word sync from Apple Music advances the queue. Line sync is saved separately. Lyrics from other services don’t count.",
-                "Apple Music の単語同期歌詞を確認・保存後に次の曲に進みます。行同期歌詞は別に保存し、他社の歌詞は対象外です。"},
-            ["等待 20 秒或临近曲末仍未核实原版逐字歌词，即使已保存逐行歌词，轻词也会停止批量缓存并尝试暂停。"]=new[]{
-                "等待 20 秒或接近曲末仍未核實原版逐字歌詞，即使已儲存逐行歌詞，輕詞也會停止批次快取並嘗試暫停。",
-                "If word sync is still unverified after 20 seconds or near the end of the song, AirLyrics stops caching and tries to pause, even if line sync is saved.",
-                "20 秒後または曲の終了間際までに単語同期を確認できなければ、行同期歌詞を保存済みでも一括保存を停止し、一時停止を試みます。"},
+            ["只计入已核实并保存的 Apple Music 原版歌词。逐字歌词确认后即可切歌。若只有逐行歌词，等满 20 秒才计入本批并切歌。"]=new[]{
+                "只計入已核實並儲存的 Apple Music 原版歌詞。確認逐字歌詞後即可切歌。若只有逐行歌詞，等滿 20 秒才計入本批並切歌。",
+                "Only verified, saved Apple Music lyrics count. Word sync advances the queue immediately. With line sync alone, AirLyrics waits the full 20 seconds before counting the song and moving on.",
+                "確認・保存済みの Apple Music の歌詞が対象です。単語同期ならすぐに次へ進みます。行同期だけなら 20 秒待ってから曲数に加え、次へ進みます。"},
+            ["到时仍无可用原版，或等待期间已临近曲末，轻词会停止批量缓存并尝试暂停。其他平台补词和手动导入不算原版。"]=new[]{
+                "屆時仍無可用原版，或等待期間已接近曲末，輕詞會停止批次快取並嘗試暫停。其他平台補充的歌詞和手動匯入的歌詞不算原版。",
+                "If neither is ready by then or the song nears its end sooner, caching stops and AirLyrics tries to pause. Other services and manual imports don’t count.",
+                "その時点で対象の歌詞がない場合や、待機中に曲の終わりが近づいた場合は、一括保存を止めて一時停止を試みます。他社の歌詞や手動で読み込んだ歌詞は対象外です。"},
             ["只扫描 Apple Music 已写入本机的原版逐字歌词，不联网下载。\n原版逐行歌词在播放该曲时核实后单独保存。"]=new[]{
                 "只掃描 Apple Music 已寫入本機的原版逐字歌詞，不連網下載。\n原版逐行歌詞在播放該曲時核實後另外儲存。",
                 "Scans only local word-synced Apple Music lyrics. No downloads.\nLine-synced lyrics are verified and saved separately during playback.",

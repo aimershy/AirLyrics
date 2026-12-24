@@ -132,7 +132,7 @@ namespace AirLyrics
                 replay.LineCount()==1 && replay.WordCount()==1,"two distinct offline originals after restart");
             Check(replay.BatchCache(Song,None)==SavedLyrics.Line && !replay.BatchSaved(Song,None) &&
                 replay.BatchCache(alternate,None)==SavedLyrics.Word && replay.BatchSaved(alternate,None),
-                "only the word-timed edition can advance the queue");
+                "only the word-timed edition qualifies for immediate advance before the final read");
 
             if(upgrade) {
                 File.WriteAllText(words,Demo(Id).Replace("Test","Line").Replace("timing","only"));

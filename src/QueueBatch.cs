@@ -19,7 +19,7 @@ namespace AirLyrics
     // Next is a request, not an acknowledgement that the next track is playing.
     internal sealed class QueueBatch
     {
-        const double WaitSeconds=20, TransitionSeconds=10;
+        const double WaitSeconds=20, FinalReadBudget=2, TransitionSeconds=10;
         readonly HashSet<string> seen=new HashSet<string>(StringComparer.Ordinal);
         readonly long session;
         Track current;
@@ -33,6 +33,7 @@ namespace AirLyrics
             Stage==BatchStage.AwaitingResume || Stage==BatchStage.Waiting || Stage==BatchStage.SendingNext ||
             Stage==BatchStage.AwaitingTrack || Stage==BatchStage.SendingPause || Stage==BatchStage.AwaitingPause;
         internal bool Checking {get;private set;}
+        internal bool FinalCheck {get;private set;}
         internal int Index {get;private set;}
         internal int Remaining(double now)=>(int)Math.Ceiling(Math.Max(0,WaitSeconds-(now-started)));
 
@@ -86,7 +87,7 @@ namespace AirLyrics
         internal void Invalidate()
         {
             if(Stage!=BatchStage.Waiting)return;
-            Index++;Checking=false;proof=SavedLyrics.None;
+            Index++;Checking=FinalCheck=false;proof=SavedLyrics.None;
         }
 
         internal BatchAction Observe(Track sample,double now)
@@ -154,7 +155,13 @@ namespace AirLyrics
             samples++;
             bool valid=sample.Duration>0 && !string.IsNullOrWhiteSpace(sample.Title);
             bool nearEnd=valid && sample.Duration-sample.Position<=Math.Max(3,3*sample.Rate);
-            if(proof==SavedLyrics.Word && valid && samples>=2 && now-stable>=1.5) {
+            bool settled=valid && samples>=2 && now-stable>=1.5;
+            bool due=now-started>=WaitSeconds;
+            bool inBudget=now-started<WaitSeconds+FinalReadBudget;
+            // Lines may advance only on the fresh read at the deadline. A previous
+            // observation (even 100 ms earlier) cannot authorize that command.
+            bool accepted=proof==SavedLyrics.Word || (proof==SavedLyrics.Line && due && FinalCheck);
+            if(accepted && settled && (!FinalCheck || inBudget)) {
                 Checking=false;Count++;
                 if(!sample.CanSkip)Stop(BatchStage.End);
                 else if(Count>=4096)Stop(BatchStage.Limit);
@@ -164,13 +171,23 @@ namespace AirLyrics
                 }
                 return BatchAction.None;
             }
-            if(now-started>=WaitSeconds || nearEnd) {
+            if(due && !nearEnd && settled && inBudget) {
+                if(!FinalCheck) {
+                    // Supersede even a pending lookup. The final check is disk only,
+                    // so a hung provider cannot delay the decision or race the result.
+                    Invalidate();
+                    FinalCheck=Checking=true;
+                    return BatchAction.Check;
+                }
+                if(Checking)return BatchAction.None;
+            }
+            if(due || nearEnd) {
                 Checking=false;
                 if(!sample.CanPause) {Stop(BatchStage.NoPause);return BatchAction.None;}
                 Stage=BatchStage.SendingPause;
                 return BatchAction.Pause;
             }
-            if(valid && !Checking && now>=probeAt && samples>=2 && now-stable>=1.5) {
+            if(settled && !Checking && now>=probeAt) {
                 Checking=true;
                 return BatchAction.Check;
             }
@@ -208,8 +225,8 @@ namespace AirLyrics
     internal sealed partial class Sources
     {
         // A line shown by the overlay could come from an import or a provider.
-        // For automatic advancement require a known recording, the matching ID
-        // and actual usable word timing read back from the private cache.
+        // Only credible original words qualify for immediate advancement. The
+        // queue may accept an exact original line copy after the full wait.
         internal bool BatchSaved(Track t,CancellationToken token) => BatchCache(t,token)==SavedLyrics.Word;
 
         internal SavedLyrics BatchCache(Track t,CancellationToken token)
