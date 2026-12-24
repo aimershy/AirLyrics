@@ -60,6 +60,7 @@ namespace AirLyrics
                 var batchStops=new[]{"停止批量缓存","停止批次快取","Stop caching","一括保存を停止"};
                 var skipLabels=new[]{"自动跳过","自動跳過","Auto-skip","自動スキップ"};
                 var reportLabels=new[]{"未缓存歌曲","未快取歌曲","Uncached songs","未保存の曲"};
+                var retryLabels=new[]{"一键重试","一鍵重試","Retry all","まとめて再試行"};
                 var batchHints=new HashSet<string>();
                 var batchNotices=new HashSet<string>();
                 var batchRules=new HashSet<string>();
@@ -256,7 +257,28 @@ namespace AirLyrics
                         rows.Count(t=>t=="晚风来信")!=2 || !rows.Contains("4:02") || !rows.Contains("4:33") ||
                         !rows.Contains("林间 · 城市现场") || !rows.Contains("林间 · 海岸线"))
                         throw new Exception("misses preserve editions, credits and durations "+code);
+                    if(!retryButton.IsEnabled || AutomationProperties.GetName(retryButton)!=retryLabels[k] ||
+                        string.IsNullOrEmpty(retryHint.Text) || retryHint.Text.Contains("20"))
+                        throw new Exception("retry from a saved report must not promise playback "+code);
+                    string offline=retryHint.Text;
+                    if(k==0)RenderMenu("batch-retry-local");
+                    PaintRetry(BatchStartMode.Busy);
+                    if(retryButton.IsEnabled)throw new Exception("busy retry");
+                    PaintRetry(BatchStartMode.Resume);
+                    string resumeCopy=retryHint.Text;
+                    if(!retryButton.IsEnabled || !resumeCopy.Contains("20") || resumeCopy==offline)
+                        throw new Exception("retry must explain resuming "+code);
+                    PaintRetry(BatchStartMode.Ready);Layout();
+                    if(!retryButton.IsEnabled || retryHint.Text==resumeCopy || !retryHint.Text.Contains("20") ||
+                        AutomationProperties.GetHelpText(retryButton)!=retryHint.Text ||
+                        retryButton.ActualHeight<34 || retryButton.ActualWidth<150)
+                        throw new Exception("retry controls "+code);
                     if(k==0)RenderMenu("batch-report");
+                    Click("batch-retry");
+                    if(host.BatchActive || sheet.Visibility!=Visibility.Visible || retryHint.Text!=offline)
+                        throw new Exception("stale playback mode must consume the click safely");
+                    host.SetBatchReport(fixture.ToArray());RefreshRetry();
+                    if(retryButton.IsEnabled)throw new Exception("retry cannot replace a newer list");
                     Click("batch-report-close");
                     if(sheet.Visibility!=Visibility.Collapsed)throw new Exception("report dismiss");
                     host.SetBatchReport(Enumerable.Repeat(fixture[0],4096).ToArray());
@@ -269,6 +291,11 @@ namespace AirLyrics
                     Layout();
                     if(!All(report).OfType<TextBlock>().Any(x=>x.Text=="4096"))
                         throw new Exception("last uncached song is reachable");
+                    Surface.MaxHeight=370;Layout();
+                    var at=retryButton.TranslatePoint(new Point(),Surface);
+                    if(at.Y<=0 || at.Y+retryButton.ActualHeight>370 || report.ActualHeight<45)
+                        throw new Exception("retry pinned on a short display "+code);
+                    Surface.MaxHeight=double.PositiveInfinity;Layout();
                     Click("batch-report-close");
                     host.SetBatchReport(Array.Empty<BatchMiss>());RefreshReport();
                     if(reportRow.Visibility!=Visibility.Collapsed || host.reportPending || host.BatchActive)
@@ -367,6 +394,24 @@ namespace AirLyrics
                 host.noticeUntil=DateTime.MinValue;
                 RefreshBatch();RefreshReport();
                 Console.WriteLine("PASS batch summary for an uncached last song");
+                var items=new[]{new BatchMiss(sample),new BatchMiss(new Track {Title="Miss"}),
+                    new BatchMiss(new Track {Title="Later"})};
+                host.SetBatchReport(items);
+                var local=host.batch=new QueueBatch(items);
+                local.Rematched(items[0],SavedLyrics.Line);
+                local.Rematched(items[1],SavedLyrics.None);
+                host.StopBatch();
+                local.Rematched(items[2],SavedLyrics.Word);
+                if(host.BatchCount!=1 || !host.lastMisses.SequenceEqual(items.Skip(1)) || !host.reportPending)
+                    throw new Exception("cancel preserves pending and missed songs");
+                local=host.batch=new QueueBatch(host.lastMisses);
+                local.Rematched(items[1],SavedLyrics.Word);
+                local.Rematched(items[2],SavedLyrics.Line);
+                host.FinishBatch();
+                if(host.BatchActive || host.lastMisses.Length!=0 || host.reportPending || host.BatchCount!=2)
+                    throw new Exception("successful retry clears report");
+                host.batch=null;host.noticeUntil=DateTime.MinValue;
+                Console.WriteLine("PASS retry completion and cancellation keep missed and unattempted songs");
             }
 
             internal void RenderMenu(string name)

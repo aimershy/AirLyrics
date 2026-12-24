@@ -180,6 +180,7 @@ namespace AirLyrics
                     Languages,"language"));
                 Rule(extra);
                 var web=Toggle("online",Cloud,T("联网补充歌词"),()=>p.OnlineEnabled,v=>{
+                    if(!v && host.batch?.Stage==BatchStage.Rematching)host.StopBatch();
                     p.OnlineEnabled=v;host.Fetch(true);
                     host.Flash(T(v?"允许联网查询歌名和歌手":"已切换到本机歌词"));
                 });

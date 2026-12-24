@@ -43,7 +43,7 @@ namespace AirLyrics
         Forms.NotifyIcon tray;
         Drawing.Icon icon;
         IntPtr hwnd;
-        bool locked,dragging,reading,closing,checking,loading;
+        bool locked,dragging,reading,closing,checking,loading,retryBypass;
         int misses;
         DateTime nextCheck=DateTime.MaxValue, idleSince=DateTime.UtcNow;
         DateTime noticeUntil=DateTime.MinValue, timingUntil=DateTime.MinValue;
@@ -211,7 +211,7 @@ namespace AirLyrics
             // A non-Apple result, even with word timing or manual clock settings,
             // must not stop the search for late native data.
             int delay=referenceChecks==0 ? 1 : referenceChecks<3 ? 4 : referenceChecks<5 ? 15 : 60;
-            if(BatchActive)delay=Math.Min(delay,3);
+            if(QueueActive)delay=Math.Min(delay,3);
             nextCheck=Sources.Complete(result) ? DateTime.MaxValue : DateTime.UtcNow.AddSeconds(delay);
         }
         double TotalAdvance=>Math.Round(prefs.GlobalAdvance+adjustment,2);
@@ -265,14 +265,14 @@ namespace AirLyrics
 
         async void Poll()
         {
-            if(reading||closing||(!IsVisible && !BatchActive && menu?.IsVisible!=true))return;
+            if(reading||closing||(!IsVisible && !QueueActive && menu?.IsVisible!=true))return;
             reading=true;
             try {
                 Track t = null;
                 try { t=await Task.Run(player.Read); } catch {}
                 if(closing)return;
                 if(t==null) {
-                    if(BatchActive)await BatchPoll(null);
+                    if(QueueActive)await BatchPoll(null);
                     if(++misses>=3 && track!=null) {
                         idleSince=DateTime.UtcNow;lookup?.Cancel();track=null;key="";result=null;adjustment=0;
                         clock.Reset();transition.Reset();lastReference=null;
@@ -289,10 +289,10 @@ namespace AirLyrics
                     t.Updated==track.Updated && (DateTimeOffset.UtcNow-t.Updated).TotalSeconds<1.6)return;
                 if(!changed && track.Playing && t.Playing && t.Updated<track.Updated)return;
                 if(!changed && t.Duration<=0) {
-                    if(BatchActive) {await BatchPoll(null);return;}
+                    if(QueueActive) {await BatchPoll(null);return;}
                     t.Duration=track.Duration;
                 }
-                if(BatchActive && !changed && Sources.CacheKey(t)!=Sources.CacheKey(track))changed=true;
+                if(QueueActive && !changed && Sources.CacheKey(t)!=Sources.CacheKey(track))changed=true;
                 if(clock.Sync(t))transition.Reset();
                 if(changed) {
                     // A skip can leave a just-written file from the previous recording.
@@ -303,11 +303,19 @@ namespace AirLyrics
                 if(changed) {
                     timingUntil=DateTime.MinValue;
                     LoadAdjustment(t);
-                    Fetch(false);
+                    // Intermediate songs can briefly play while stepping to
+                    // a retry target. Never launch a lyric search for them.
+                    if(batch?.Bypass(t)==true) {
+                        retryBypass=true;
+                        lookup?.Cancel();
+                        result=null;loading=false;lastReference=null;
+                        nextCheck=DateTime.MaxValue;
+                    }
+                    else Fetch(QueueActive && batch.Retry);
                 }
-                if(BatchActive)await BatchPoll(t);
+                if(QueueActive)await BatchPoll(t);
                 else menu?.RefreshBatch();
-                if(closing || changed)return;
+                if(closing || changed || retryBypass)return;
                 if(!loading && !checking && !Sources.Complete(result)) {
                     var now=DateTime.UtcNow;
                     if(now>=nextCheck || (now>=nextEventCheck && Volatile.Read(ref cacheChanged)!=0)) {
@@ -321,6 +329,7 @@ namespace AirLyrics
         }
         async void Fetch(bool refresh)
         {
+            retryBypass=false;
             batch?.Invalidate();
             lookup?.Cancel();lookup?.Dispose();lookup=new CancellationTokenSource();
             var token=lookup.Token;

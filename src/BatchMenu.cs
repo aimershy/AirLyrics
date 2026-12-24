@@ -45,12 +45,15 @@ namespace AirLyrics
             {
                 if(done || batchButton==null)return;
                 PaintBatch(host.BatchActive,host.BatchCount,host.BatchMenuStatus,host.BatchEntry);
+                RefreshRetry();
             }
             void PaintBatch(bool active,int count,string message,BatchStartMode entry)
             {
                 if(showingStop!=active) {
                     showingStop=active;
-                    string label=T(active?"停止批量缓存":"批量缓存");
+                    string label=active && host.batch?.Retry==true ?
+                        host.BatchText("停止重试","停止重試","Stop retry","再試行を停止") :
+                        T(active?"停止批量缓存":"批量缓存");
                     var tail=Row();
                     batchCount=Text("",12,active?red:dim,active);
                     tail.Children.Add(batchCount);
@@ -65,7 +68,9 @@ namespace AirLyrics
                     AutomationProperties.SetName(batchButton,label);
                     batchButton.ToolTip=active?label:T(BatchNotice);
                 }
-                string value=active || count>0 ? string.Format(T("本批 {0} 首"),count) : "";
+                string value=host.batch?.Retry==true ? string.Format(
+                    host.BatchText("已补 {0} 首","已補 {0} 首","{0} saved","保存済み {0} 曲"),count)
+                    : active || count>0 ? string.Format(T("本批 {0} 首"),count) : "";
                 message=message??"";
                 if(batchMessage.Text!=message || batchCount.Text!=value) {
                     batchCount.Text=value;

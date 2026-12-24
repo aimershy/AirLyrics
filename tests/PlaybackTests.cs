@@ -19,7 +19,7 @@ namespace AirLyrics
             var time=new DateTimeOffset(2000,1,1,0,0,0,TimeSpan.Zero);
             Track Playing(double offset=0)=>new Track {
                 Title="Test A",Artist="Artist",Album="Album",Duration=230,Position=7+offset,
-                Playing=true,CanSkip=true,CanPause=true,SessionId=20,SessionRevision=7,MediaRevision=91,
+                Playing=true,CanSkip=true,CanPrevious=true,CanPause=true,SessionId=20,SessionRevision=7,MediaRevision=91,
                 ReadAt=5+offset,Updated=time.AddSeconds(offset)
             };
             Track Paused() {
@@ -33,9 +33,17 @@ namespace AirLyrics
             Check(Playback.CanSend(expected,live,BatchAction.Pause) && Playback.CanSend(expected,live,BatchAction.Next),
                 "normal progress with coarse timestamps");
             live.CanSkip=false;
-            Check(!Playback.CanSend(expected,live,BatchAction.Next) && Playback.CanSend(expected,live,BatchAction.Pause),
+            Check(!Playback.CanSend(expected,live,BatchAction.Next) && Playback.CanSend(expected,live,BatchAction.Pause) &&
+                Playback.CanSend(expected,live,BatchAction.Previous),
                 "skip capability checked independently");
             live.CanSkip=true;
+            live.CanPrevious=false;
+            Check(!Playback.CanSend(expected,live,BatchAction.Previous) && Playback.CanSend(expected,live,BatchAction.Next),
+                "previous needs its own live capability");
+            live.CanPrevious=true;
+            expected.CanPrevious=false;
+            Check(!Playback.CanSend(expected,live,BatchAction.Previous),"previous disabled on the original sample");
+            expected.CanPrevious=true;
             live.CanPause=false;
             Check(Playback.CanSend(expected,live,BatchAction.Next) && !Playback.CanSend(expected,live,BatchAction.Pause),
                 "pause capability checked independently");
@@ -43,6 +51,7 @@ namespace AirLyrics
             live=Paused();live.ReadAt+=.25;
             Check(Playback.CanSend(paused,live,BatchAction.Resume) &&
                 !Playback.CanSend(paused,live,BatchAction.Pause) && !Playback.CanSend(paused,live,BatchAction.Next) &&
+                !Playback.CanSend(paused,live,BatchAction.Previous) &&
                 !Playback.CanSend(expected,expected,BatchAction.Resume),"resume only a confirmed pause");
             foreach(var action in new[]{BatchAction.None,BatchAction.Check,(BatchAction)999})
                 Check(!Playback.CanSend(paused,paused,action) && !Playback.CanSend(expected,expected,action),
@@ -81,9 +90,47 @@ namespace AirLyrics
             }) {
                 live=Playing(.25);
                 change(live);
-                Check(!Playback.CanSend(expected,live,BatchAction.Pause) && !Playback.CanSend(expected,live,BatchAction.Next),
+                Check(!Playback.CanSend(expected,live,BatchAction.Pause) && !Playback.CanSend(expected,live,BatchAction.Next) &&
+                    !Playback.CanSend(expected,live,BatchAction.Previous),
                     "session, recording, capability, progress or revision changed");
             }
+
+            Track Restart() {
+                var t=Playing(.42);
+                t.Position=.25;
+                return t;
+            }
+            live=Restart();
+            Check(Playback.PreviousRestarted(expected,live) &&
+                Playback.CommandSettled(expected,live,BatchAction.Previous) &&
+                !Playback.CanSend(expected,live,BatchAction.Previous),
+                "a confirmed restart acknowledges Previous but cannot authorize stale dispatch");
+            foreach(var action in new[]{BatchAction.Next,BatchAction.Pause,BatchAction.Resume,BatchAction.None})
+                Check(!Playback.CommandSettled(expected,live,action),"a rewind unlocks Previous only");
+            Check(!Playback.PreviousRestarted(null,live) && !Playback.PreviousRestarted(expected,null) &&
+                !Playback.PreviousRestarted(expected,Playing(.42)),"missing and ordinary progress are not restarts");
+            foreach(var change in new Action<Track>[] {
+                t=>t.CanPrevious=false,t=>t.Playing=false,t=>t.Paused=true,t=>t.Shuffle=true,t=>t.Repeat=true,
+                t=>t.SessionId++,t=>t.SessionRevision++,t=>t.MediaRevision++,t=>t.Duration=0,t=>t.Duration+=.002,
+                t=>t.Title="Test B",t=>t.Artist="Other",t=>t.Album="Another release",
+                t=>t.ReadAt=expected.ReadAt,t=>t.ReadAt+=3,t=>t.Updated=time,t=>t.Updated=time.AddSeconds(-1),
+                t=>t.Position=-.25,t=>t.Position=2,t=>t.Position=double.NaN
+            }) {
+                live=Restart();
+                change(live);
+                Check(!Playback.PreviousRestarted(expected,live),"reject ambiguous or stale rewind samples");
+            }
+            foreach(var change in new Action<Track>[] {
+                t=>t.Position=2.9,t=>t.Position=t.Duration-1,t=>t.CanPrevious=false,t=>t.Playing=false,
+                t=>t.SessionId=0,t=>t.Position=double.NaN
+            }) {
+                var sent=Playing();
+                change(sent);
+                Check(!Playback.PreviousRestarted(sent,Restart()),"restart requires a valid mid-track Previous");
+            }
+            var early=Playing();early.Position=3;
+            live=Restart();live.Position=1.25;
+            Check(!Playback.PreviousRestarted(early,live),"small backward jumps cannot acknowledge Previous");
             expected.Position=expected.Duration-.1;
             Check(!Playback.CanSend(expected,expected,BatchAction.Pause),"near the natural track boundary");
             expected=Playing();

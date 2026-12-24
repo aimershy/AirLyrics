@@ -17,6 +17,11 @@ namespace AirLyrics
             const string ReportIcon="M4 5 H5 M9 5 H20 M4 12 H5 M9 12 H16 M4 19 H5 M9 19 H13 M20 12 V16 M20 19 V19.2";
             StackPanel reportRow;
             TextBlock reportCount;
+            Button retryButton;
+            TextBlock retryHint;
+            BatchMiss[] retryItems;
+            BatchStartMode? shownRetry;
+            bool shownOnline;
             string ReportTitle=>host.BatchText("未缓存歌曲","未快取歌曲","Uncached songs","未保存の曲");
             string ReportSize=>string.Format(host.BatchText("{0} 首","{0} 首","{0}","{0} 曲"),host.lastMisses.Length);
 
@@ -43,6 +48,92 @@ namespace AirLyrics
                 reportRow.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
                 reportCount.Text=ReportSize;
                 if(present && show && sheet.Visibility!=Visibility.Visible)ShowReport();
+                else RefreshRetry();
+            }
+
+            bool RetryOpen=>!done && sheet.Visibility==Visibility.Visible && retryButton!=null &&
+                retryButton.IsDescendantOf(sheet);
+
+            internal void RefreshRetry()
+            {
+                if(!RetryOpen || retryButton.IsPressed)return;
+                if(!ReferenceEquals(retryItems,host.lastMisses)) {
+                    shownRetry=null;
+                    retryButton.IsEnabled=false;
+                    retryHint.Text=host.BatchText("清单已更新，请重新打开。","清單已更新，請重新開啟。",
+                        "The list has changed. Reopen it to retry.","リストが更新されました。開き直してください。");
+                    AutomationProperties.SetHelpText(retryButton,retryHint.Text);
+                    return;
+                }
+                PaintRetry(host.RetryEntry);
+            }
+
+            void PaintRetry(BatchStartMode entry)
+            {
+                if(!RetryOpen || retryButton.IsPressed || (shownRetry==entry && shownOnline==p.OnlineEnabled))return;
+                shownRetry=entry;
+                shownOnline=p.OnlineEnabled;
+                bool enabled=entry!=BatchStartMode.CacheOff && entry!=BatchStartMode.CacheBusy &&
+                    entry!=BatchStartMode.Busy;
+                string hint=entry switch {
+                    BatchStartMode.CacheOff=>T("请先开启「缓存苹果原版歌词」。"),
+                    BatchStartMode.CacheBusy=>T("正在准备本机缓存，请稍候。"),
+                    BatchStartMode.Busy=>T("正在处理，请稍候。"),
+                    BatchStartMode.Ready=>host.BatchText(
+                        "请先打开 Apple Music 歌词面板。重试会实际播放，沿原队列自动切歌，每首最多等 20 秒。",
+                        "請先開啟 Apple Music 歌詞面板。重試會實際播放，沿原佇列自動切歌，每首最多等 20 秒。",
+                        "Open the Apple Music lyrics panel. Songs will play and advance in the original queue. Each retry waits up to 20 seconds.",
+                        "Apple Music の歌詞パネルを開いてください。元のキューで実際に再生し、自動で次の曲に進みます。各曲の待ち時間は最長 20 秒です。"),
+                    BatchStartMode.Resume=>host.BatchText(
+                        "请先打开 Apple Music 歌词面板。重试会恢复播放，沿原队列自动切歌，每首最多等 20 秒。",
+                        "請先開啟 Apple Music 歌詞面板。重試會繼續播放，沿原佇列自動切歌，每首最多等 20 秒。",
+                        "Open the Apple Music lyrics panel. Playback will resume and advance in the original queue. Each retry waits up to 20 seconds.",
+                        "Apple Music の歌詞パネルを開いてください。元のキューで再生を再開し、自動で次の曲に進みます。各曲の待ち時間は最長 20 秒です。"),
+                    _=>host.BatchText(
+                        "无法定位原队列。只重新匹配本机的 Apple Music 原版歌词，不切歌。",
+                        "無法定位原佇列。只重新比對本機的 Apple Music 原版歌詞，不切歌。",
+                        "Original queue unavailable. Retry checks local Apple Music lyrics without changing playback.",
+                        "元のキューが見つかりません。端末内の Apple Music の歌詞だけを照合し、曲は切り替えません。")
+                };
+                if(enabled && shownOnline)hint+=host.BatchText(
+                    "联网只按歌名和歌手匹配曲目编号。","連網只按歌名和歌手比對曲目編號。",
+                    " Online ID lookup uses only song title and artist.","曲 ID のオンライン検索には曲名とアーティスト名のみを使います。");
+                retryHint.Text=hint;
+                retryButton.IsEnabled=enabled;
+                AutomationProperties.SetHelpText(retryButton,hint);
+            }
+
+            Button RetryAction(BatchMiss[] items)
+            {
+                var title=host.BatchText("一键重试","一鍵重試","Retry all","まとめて再試行");
+                var content=Row();
+                content.HorizontalAlignment=HorizontalAlignment.Center;
+                var icon=Symbol(Refresh,Brushes.White,16);
+                icon.Margin=new Thickness(0,0,7,0);
+                content.Children.Add(icon);
+                content.Children.Add(Text(title,13,Brushes.White,true));
+                var face=Box(Ink("#FF0869D6"),9,content);
+                face.Height=36;
+                Button button=null;
+                button=ActionButton(face,title,()=>{
+                    if(!RetryOpen || button!=retryButton || !button.IsEnabled || !shownRetry.HasValue)return;
+                    var shown=shownRetry.Value;
+                    if(!ReferenceEquals(items,host.lastMisses) || host.BatchActive || !p.CacheAppleWords ||
+                        shownOnline!=p.OnlineEnabled || shown!=host.RetryEntry) {
+                        RefreshRetry();
+                        return;
+                    }
+                    sheet.Visibility=Visibility.Collapsed;
+                    host.StartRetry(items,shown);
+                    RefreshBatch();
+                    if(batchButton.IsVisible)batchButton.BringIntoView();
+                },"batch-retry",36);
+                void Highlight()=>face.Opacity=button.IsMouseOver || button.IsKeyboardFocused ? .86 : 1;
+                button.MouseEnter+=(s,e)=>Highlight();
+                button.MouseLeave+=(s,e)=>Highlight();
+                button.GotKeyboardFocus+=(s,e)=>Highlight();
+                button.LostKeyboardFocus+=(s,e)=>Highlight();
+                return button;
             }
 
             // The queue can contain thousands of tracks. Create visuals only
@@ -122,6 +213,21 @@ namespace AirLyrics
                 bar.Setters.Add(new Setter(ForegroundProperty,dim));
                 bar.Setters.Add(new Setter(WidthProperty,9d));
                 list.Resources.Add(typeof(ScrollBar),bar);
+                retryItems=items;
+                shownRetry=null;
+                retryButton=RetryAction(items);
+                retryButton.Margin=new Thickness(0,10,0,0);
+                DockTo(panel,retryButton,Dock.Bottom);
+                retryHint=Text("",12,dim);
+                retryHint.Tag="batch-retry-hint";
+                retryHint.TextTrimming=TextTrimming.None;
+                retryHint.TextWrapping=TextWrapping.Wrap;
+                retryHint.LineHeight=17;
+                var hintArea=new ScrollViewer {Content=retryHint,Margin=new Thickness(1,10,1,0),
+                    VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                    MaxHeight=102,Focusable=false};
+                hintArea.Resources.Add(typeof(ScrollBar),bar);
+                DockTo(panel,hintArea,Dock.Bottom);
                 var rows=Box(Ink(Dark?"#10FFFFFF":"#0B222F4F"),11,list);
                 rows.Padding=new Thickness(2,1,2,1);
                 panel.Children.Add(rows);
@@ -131,8 +237,25 @@ namespace AirLyrics
                 pop.BorderBrush=stroke;pop.BorderThickness=new Thickness(1);
                 pop.Effect=new System.Windows.Media.Effects.DropShadowEffect{BlurRadius=24,ShadowDepth=5,Opacity=.26};
                 KeyboardNavigation.SetTabNavigation(pop,KeyboardNavigationMode.Cycle);
+                // Keep Tab for the two actions. Arrow and paging keys browse the virtual list.
+                pop.PreviewKeyDown+=(s,e)=>{
+                    if(Keyboard.Modifiers!=ModifierKeys.None)return;
+                    int page=Math.Max(1,(int)(list.ActualHeight/55));
+                    int current=Math.Max(0,list.SelectedIndex);
+                    int next=e.Key switch {
+                        Key.Home=>0,Key.End=>items.Length-1,
+                        Key.Down=>list.SelectedIndex+1,Key.Up=>current-1,
+                        Key.PageDown=>current+page,Key.PageUp=>current-page,
+                        _=>int.MinValue
+                    };
+                    if(next==int.MinValue)return;
+                    list.SelectedIndex=Math.Max(0,Math.Min(items.Length-1,next));
+                    list.ScrollIntoView(list.SelectedItem);
+                    e.Handled=true;
+                };
                 sheet.Children.Add(pop);
                 sheet.Visibility=Visibility.Visible;
+                RefreshRetry();
                 close.Focus();
             }
         }

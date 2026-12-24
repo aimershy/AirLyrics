@@ -5,14 +5,15 @@ using System.Threading;
 namespace AirLyrics
 {
     internal enum SavedLyrics { None, Line, Word }
-    internal enum BatchAction { None, Check, Next, Pause, Resume }
+    internal enum BatchAction { None, Check, Next, Pause, Resume, Previous }
     internal enum BatchStartMode {
         CacheOff, CacheBusy, NoSession, NoDuration, Modes, ManualPlay, Ready, Resume, Busy
     }
     internal enum BatchStage {
         ReadyToResume, SendingResume, AwaitingResume, NoResume,
         Waiting, SendingNext, AwaitingTrack, SendingPause, AwaitingPause,
-        Stopped, Paused, NoPause, Changed, Lost, Modes, Loop, End, Limit, NoNext, Stalled, Interrupted
+        Stopped, Paused, NoPause, Changed, Lost, Modes, Loop, End, Limit, NoNext, Stalled, Interrupted,
+        Rematching, Retried
     }
 
     // An explicit, non-persistent run. Only the UI thread advances it. A successful
@@ -22,6 +23,18 @@ namespace AirLyrics
         const double WaitSeconds=20, FinalReadBudget=2, TransitionSeconds=10, SettleSeconds=1.5;
         readonly HashSet<string> seen=new HashSet<string>(StringComparer.Ordinal);
         readonly List<BatchMiss> missed=new List<BatchMiss>();
+        readonly Dictionary<string,BatchMiss> pending=new Dictionary<string,BatchMiss>(StringComparer.Ordinal);
+        readonly Queue<(BatchAction Action,string Key)> steps;
+        Track previousSent,restarted;
+        bool repeatedPrevious,recorded;
+        internal BatchRoute Route {get;}
+        internal bool Retry {get;}
+        internal int Total {get;}
+        internal int Attempts {get;private set;}
+        internal bool Passing=>current!=null && Bypass(current);
+        internal bool Bypass(Track sample)=>Retry && Route!=null && Active &&
+            !pending.ContainsKey(Sources.CacheKey(sample));
+        internal bool GoingBack=>previousSent!=null;
         readonly long session;
         Track current;
         double started,stable,probeAt,commandAt,lastSample;
@@ -32,7 +45,7 @@ namespace AirLyrics
         internal bool HasLines=>proof==SavedLyrics.Line;
         internal int Count {get;private set;}
         internal BatchStage Stage {get;private set;}
-        internal bool Active=>Stage==BatchStage.ReadyToResume || Stage==BatchStage.SendingResume ||
+        internal bool Active=>Stage==BatchStage.Rematching || Stage==BatchStage.ReadyToResume || Stage==BatchStage.SendingResume ||
             Stage==BatchStage.AwaitingResume || Stage==BatchStage.Waiting || Stage==BatchStage.SendingNext ||
             Stage==BatchStage.AwaitingTrack || Stage==BatchStage.SendingPause || Stage==BatchStage.AwaitingPause;
         internal bool Checking {get;private set;}
@@ -55,17 +68,46 @@ namespace AirLyrics
             return BatchStartMode.ManualPlay;
         }
 
-        internal QueueBatch(Track first,double now,BatchStartMode choice=BatchStartMode.Ready,bool autoSkip=false)
+        // Unattempted or interrupted items stay in their original order. Only
+        // verified disk readback can remove a row, even when stopping early.
+        internal QueueBatch(BatchMiss[] items)
         {
-            AutoSkip=autoSkip;
+            Retry=true;
+            Total=items.Length;
+            missed.AddRange(items);
+            Missed=missed.AsReadOnly();
+            Stage=BatchStage.Rematching;
+        }
+
+        internal void Rematched(BatchMiss item,SavedLyrics saved)
+        {
+            if(Stage!=BatchStage.Rematching || !missed.Contains(item))return;
+            Attempts++;
+            if(saved!=SavedLyrics.None && missed.Remove(item))Count++;
+            if(Attempts==Total)Stop(BatchStage.Retried);
+        }
+
+        internal QueueBatch(Track first,double now,BatchStartMode choice=BatchStartMode.Ready,bool autoSkip=false,
+            BatchMiss[] retry=null,BatchRoute route=null)
+        {
+            Retry=retry!=null;
+            AutoSkip=autoSkip || Retry;
             Missed=missed.AsReadOnly();
             session=first.SessionId;
+            Route=route??new BatchRoute(session);
+            if(Retry) {
+                Total=retry.Length;
+                missed.AddRange(retry);
+                steps=Route.Plan(first,retry);
+                if(steps==null) {Stop(BatchStage.Changed);return;}
+                foreach(var item in retry)pending.Add(item.Key,item);
+            }
             var actual=Entry(first,true,true,false);
             if(actual==BatchStartMode.Modes)Stop(BatchStage.Modes);
             else if(actual!=choice)Stop(BatchStage.Changed);
             else if(choice==BatchStartMode.Ready)Begin(first,now);
             else if(choice==BatchStartMode.Resume) {
-                // Only an explicit click on Resume may ever enter this stage.
+                // Resume must be indicated on the sheet when the user clicks.
                 // Do not count the 20-second lookup budget until playback starts.
                 current=first;
                 lastSample=started=now;
@@ -77,12 +119,14 @@ namespace AirLyrics
         {
             Stage=BatchStage.Waiting;
             current=track;
+            recorded=repeatedPrevious=false;
+            previousSent=restarted=null;
             lastSample=started=stable=now;
             probeAt=now+.8;
             samples=0;
             Invalidate();
             if(track.Shuffle || track.Repeat)Stage=BatchStage.Modes;
-            else if(!seen.Add(track.Key))Stage=BatchStage.Loop;
+            else if(!Retry && !seen.Add(track.Key))Stage=BatchStage.Loop;
         }
 
         internal void Stop(BatchStage reason=BatchStage.Stopped) {Stage=reason;Checking=false;}
@@ -98,21 +142,50 @@ namespace AirLyrics
             Index++;Checking=FinalCheck=false;proof=SavedLyrics.None;
         }
 
+        BatchAction Move(Track sample,BatchAction action)
+        {
+            bool back=action==BatchAction.Previous;
+            if(back ? !sample.CanPrevious : !sample.CanSkip) {
+                Stop(Retry ? BatchStage.NoNext : BatchStage.End);
+                return BatchAction.None;
+            }
+            previousSent=back ? sample : null;
+            Stage=BatchStage.SendingNext;
+            return action;
+        }
+
+        void RecordResult(Track sample,bool success)
+        {
+            if(Retry) {
+                string key=Sources.CacheKey(sample);
+                if(!pending.TryGetValue(key,out var item))return;
+                pending.Remove(key);
+                Attempts++;
+                if(success)missed.Remove(item);
+            }
+            else {
+                Route.Record(sample);
+                if(!success)missed.Add(new BatchMiss(sample));
+            }
+            if(success)Count++;
+        }
+
         BatchAction Advance(Track sample)
         {
             Checking=false;
-            if(!sample.CanSkip)Stop(BatchStage.End);
-            else if(Count+missed.Count>=4096)Stop(BatchStage.Limit);
-            else {
-                Stage=BatchStage.SendingNext;
-                return BatchAction.Next;
+            if(Retry) {
+                if(pending.Count==0)Stop(BatchStage.Retried);
+                else if(steps.Count==0)Stop(BatchStage.Changed);
+                else return Move(sample,steps.Peek().Action);
             }
+            else if(sample.CanSkip && Count+missed.Count>=4096)Stop(BatchStage.Limit);
+            else return Move(sample,BatchAction.Next);
             return BatchAction.None;
         }
 
         internal BatchAction Observe(Track sample,double now)
         {
-            if(!Active || Stage==BatchStage.SendingResume || Stage==BatchStage.SendingNext || Stage==BatchStage.SendingPause)
+            if(!Active || Stage==BatchStage.Rematching || Stage==BatchStage.SendingResume || Stage==BatchStage.SendingNext || Stage==BatchStage.SendingPause)
                 return BatchAction.None;
             if(now-lastSample>7) {Stop(BatchStage.Interrupted);return BatchAction.None;}
             if(sample==null) {
@@ -153,7 +226,26 @@ namespace AirLyrics
                 if(now-commandAt>=TransitionSeconds)Stop(BatchStage.Stalled);
                 else if(!sample.Playing) {
                     if(now-commandAt>=3)Stop(BatchStage.Stalled);
-                } else if(sample.Key!=current.Key)Begin(sample,now);
+                } else if(sample.Key!=current.Key) {
+                    if(!Retry)Begin(sample,now);
+                    else if(Sources.CacheKey(sample)==steps.Peek().Key && !sample.Paused) {
+                        steps.Dequeue();
+                        Begin(sample,now);
+                    }
+                    // Wait for the title and duration to agree. If a different
+                    // song settles, no further commands are allowed.
+                    else if(now-commandAt>=2)Stop(BatchStage.Changed);
+                } else if(GoingBack && !repeatedPrevious) {
+                    // Some players first rewind the current song. Send one more
+                    // Previous only after a confirmed rewind and a fresh poll.
+                    if(restarted==null) {
+                        if(Playback.PreviousRestarted(previousSent,sample))restarted=sample;
+                    } else if(sample.ReadAt>restarted.ReadAt && sample.Position<2.5 &&
+                        Playback.CanSend(restarted,sample,BatchAction.Previous)) {
+                        repeatedPrevious=true;
+                        return Move(sample,BatchAction.Previous);
+                    } else Stop(BatchStage.Stalled);
+                }
                 return BatchAction.None;
             }
             if(!sample.Playing || sample.Paused)Stop(BatchStage.Stopped);
@@ -167,6 +259,7 @@ namespace AirLyrics
                 return BatchAction.None;
             }
             if(Sources.CacheKey(sample)!=Sources.CacheKey(current)) {
+                if(Retry) {Stop(BatchStage.Changed);return BatchAction.None;}
                 Invalidate();
                 samples=0;stable=now;probeAt=now+.8;
             } else if(sample.MediaRevision!=current.MediaRevision ||
@@ -177,12 +270,18 @@ namespace AirLyrics
             bool nearEnd=valid && sample.Duration-sample.Position<=Math.Max(3,3*sample.Rate);
             bool settled=valid && samples>=2 && now-stable>=SettleSeconds;
             bool due=now-started>=WaitSeconds;
+            if(!Retry && settled && !recorded) {Route.Record(sample);recorded=true;}
+            if(Passing) {
+                if(nearEnd || due)Stop(BatchStage.Interrupted);
+                else if(settled)return Advance(sample);
+                return BatchAction.None;
+            }
             bool inBudget=now-started<WaitSeconds+FinalReadBudget;
             // Lines may advance only on the fresh read at the deadline. A previous
             // observation (even 100 ms earlier) cannot authorize that command.
             bool accepted=proof==SavedLyrics.Word || (proof==SavedLyrics.Line && due && FinalCheck && !Checking);
             if(accepted && settled && (!FinalCheck || inBudget)) {
-                Count++;
+                RecordResult(sample,true);
                 return Advance(sample);
             }
             if(due && !nearEnd && settled && inBudget) {
@@ -201,7 +300,7 @@ namespace AirLyrics
                 bool finalMiss=due && settled && FinalCheck && (!Checking || !inBudget);
                 Checking=false;
                 if(proof==SavedLyrics.None && ((due && settled) || nearEnd)) {
-                    missed.Add(new BatchMiss(sample));
+                    RecordResult(sample,false);
                     if(AutoSkip && finalMiss && !nearEnd)return Advance(sample);
                 }
                 if(!sample.CanPause) {Stop(BatchStage.NoPause);return BatchAction.None;}

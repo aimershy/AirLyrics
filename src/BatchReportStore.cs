@@ -14,6 +14,8 @@ namespace AirLyrics
         public string Artist {get;}
         public string Album {get;}
         public double Duration {get;}
+        internal Track Recording()=>new Track {Title=Title,Artist=Artist,Album=Album,Duration=Duration};
+        internal string Key=>Sources.CacheKey(Recording());
 
         internal BatchMiss(Track t)
         {

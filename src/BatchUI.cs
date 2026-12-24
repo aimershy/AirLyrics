@@ -11,10 +11,12 @@ namespace AirLyrics
         QueueBatch batch;
         CancellationTokenSource batchRequest;
         bool BatchActive=>batch?.Active==true;
+        bool QueueActive=>BatchActive && batch.Stage!=BatchStage.Rematching;
         int BatchCount=>batch?.Count??0;
         int BatchFailed=>batch?.Missed.Count??0;
         readonly BatchReportStore reportStore=new BatchReportStore(Preferences.Folder);
         BatchMiss[] lastMisses=Array.Empty<BatchMiss>();
+        BatchRoute lastRoute;
         bool reportPending;
         Task<bool> reportWrite=Task.FromResult(true);
 
@@ -31,9 +33,10 @@ namespace AirLyrics
 
         // Keep exactly one completed batch. Serialize replacement and cache-off
         // cleanup so that an older background write cannot restore a cleared list.
-        async void SetBatchReport(BatchMiss[] items)
+        async void SetBatchReport(BatchMiss[] items,BatchRoute route=null)
         {
             lastMisses=items;
+            lastRoute=items.Length==0 ? null : route;
             reportPending=items.Length>0;
             if(!closing)menu?.RefreshReport();
             if(ephemeral)return;
@@ -46,6 +49,13 @@ namespace AirLyrics
         BatchStartMode BatchEntry=>QueueBatch.Entry(
             ephemeral || misses>0 || (track!=null && BatchTime-track.ReadAt>3) ? null : track,
             prefs.CacheAppleWords,cacheChange.IsCompleted,closing || BatchActive);
+        BatchStartMode RetryEntry {
+            get {
+                var mode=BatchEntry;
+                if(mode!=BatchStartMode.Ready && mode!=BatchStartMode.Resume)return mode;
+                return lastRoute?.Available(track,lastMisses)==true ? mode : BatchStartMode.NoSession;
+            }
+        }
         static double BatchTime=>Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
 
         string BatchText(string cn,string tw,string en,string jp) =>
@@ -55,6 +65,14 @@ namespace AirLyrics
             get {
                 if(batch==null)return "";
                 switch(batch.Stage) {
+                    case BatchStage.Rematching:
+                        return string.Format(BatchText("正在重新匹配 {0}/{1}","正在重新比對 {0}/{1}",
+                            "Rechecking {0}/{1}","再照合中 {0}/{1}"),batch.Attempts+1,batch.Total);
+                    case BatchStage.Retried:
+                        return BatchFailed==0 ? BatchText("重试完成，已全部缓存","重試完成，已全部快取",
+                            "Retry complete · All saved","再試行完了 · すべて保存済み") :
+                            string.Format(BatchText("重试完成，仍有 {0} 首未缓存","重試完成，仍有 {0} 首未快取",
+                                "Retry complete · {0} uncached","再試行完了 · 未保存 {0} 曲"),BatchFailed);
                     case BatchStage.ReadyToResume:
                     case BatchStage.SendingResume:
                     case BatchStage.AwaitingResume:
@@ -63,8 +81,16 @@ namespace AirLyrics
                         return BatchText("未确认恢复，请手动播放后重试","未確認恢復，請手動播放後重試",
                             "Play manually and try again","手動で再生してから再試行");
                     case BatchStage.Waiting:
+                        if(batch.Passing)return BatchText("正在定位未缓存歌曲","正在定位未快取歌曲",
+                            "Finding the next uncached song","未保存の曲を検索中");
                         if(batch.FinalCheck)return BatchText("正在复核本曲缓存","正在複核本曲快取",
                             "Checking saved lyrics","保存した歌詞を確認中");
+                        if(batch.Retry && batch.Attempts+1==batch.Total)
+                            return string.Format(batch.HasLines
+                                ? BatchText("已存逐行 · {0} 秒后复核","已存逐行 · {0} 秒後複核",
+                                    "Lines saved · verify in {0}s","行を保存済み · {0} 秒後に確認")
+                                : BatchText("重试最后一首 · {0} 秒","重試最後一首 · {0} 秒",
+                                    "Last retry · {0}s","最後の曲を再試行 · {0} 秒"),batch.Remaining(BatchTime));
                         if(batch.HasLines)return string.Format(BatchText("已存逐行 · {0} 秒后切歌","已存逐行 · {0} 秒後切歌",
                             "Lines saved · next in {0}s","行を保存済み · {0} 秒後に次の曲へ"),batch.Remaining(BatchTime));
                         if(batch.AutoSkip)return string.Format(BatchText("未缓存 · {0} 秒后跳过","未快取 · {0} 秒後略過",
@@ -73,6 +99,8 @@ namespace AirLyrics
                             "Checking · {0}s","原版を確認中 · {0} 秒"),batch.Remaining(BatchTime));
                     case BatchStage.SendingNext:
                     case BatchStage.AwaitingTrack:
+                        if(batch.GoingBack)return BatchText("等待上一首","等待上一首",
+                            "Waiting for previous track","前の曲を待機中");
                         return BatchText("等待下一首","等待下一首","Waiting for next track","次の曲を待機中");
                     case BatchStage.SendingPause:
                     case BatchStage.AwaitingPause:
@@ -112,8 +140,11 @@ namespace AirLyrics
             ? string.Format(BatchText("已确认 {0} 首","已確認 {0} 首","{0} verified","{0} 曲を確認"),BatchCount)
             : string.Format(BatchText("已确认 {0} · 未缓存 {1}","已確認 {0} · 未快取 {1}",
                 "{0} verified · {1} uncached","確認済み {0} · 未保存 {1}"),BatchCount,BatchFailed);
-        string BatchLabel=>BatchTotals+"  ·  "+BatchStatus;
-        string BatchMenuStatus=>BatchActive && BatchFailed>0
+        string BatchLabel=>batch?.Stage==BatchStage.Retried ? BatchStatus : BatchTotals+"  ·  "+BatchStatus;
+        string BatchMenuStatus=>BatchActive && batch.Retry && batch.Stage!=BatchStage.Rematching
+            ? string.Format(BatchText("重试 {0}/{1}","重試 {0}/{1}","Retry {0}/{1}","再試行 {0}/{1}"),
+                Math.Min(batch.Attempts+1,batch.Total),batch.Total)+" · "+BatchStatus
+            : BatchActive && BatchFailed>0
             ? string.Format(BatchText("未缓存 {0}","未快取 {0}","{0} uncached","未保存 {0}"),BatchFailed)+" · "+BatchStatus
             : BatchStatus;
 
@@ -135,6 +166,63 @@ namespace AirLyrics
             }
         }
 
+        void StartRetry(BatchMiss[] items,BatchStartMode shown)
+        {
+            if(ephemeral || closing || BatchActive || !prefs.CacheAppleWords || !cacheChange.IsCompleted ||
+                items.Length==0 || items!=lastMisses || shown!=RetryEntry)return;
+            bool replay=shown==BatchStartMode.Ready || shown==BatchStartMode.Resume;
+            var run=batch=replay ? new QueueBatch(track,BatchTime,shown,retry:items,route:lastRoute) :
+                new QueueBatch(items);
+            batchRequest=new CancellationTokenSource();
+            reportPending=false;
+            noticeUntil=DateTime.MinValue;
+            menu?.RefreshReport();
+            menu?.RefreshBatch();
+            if(!run.Active) {FinishBatch();return;}
+            if(!replay)RetryLocal(run,items,batchRequest.Token);
+            else if(shown==BatchStartMode.Ready && !run.Passing)Fetch(true);
+            Draw();
+        }
+
+        // A report may survive app restarts. Retry those recordings serially,
+        // without touching the transport or reusing a live track's lookup.
+        async void RetryLocal(QueueBatch run,BatchMiss[] items,CancellationToken token)
+        {
+            bool online=prefs.OnlineEnabled;
+            double searchAfter=0;
+            var request=new Sources.NativeLookup(online);
+            var search=request.Search;
+            request.Search=async (song,region,ct)=>{
+                // Space out catalog lookups, including a second region.
+                int delay=(int)Math.Ceiling(Math.Max(0,searchAfter-BatchTime)*1000);
+                if(delay>0)await Task.Delay(delay,ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                searchAfter=BatchTime+3.2;
+                return await search(song,region,ct).ConfigureAwait(false);
+            };
+            try {
+                foreach(var item in items) {
+                    if(token.IsCancellationRequested || closing || batch!=run || items!=lastMisses)return;
+                    var saved=SavedLyrics.None;
+                    try {
+                        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+                        budget.CancelAfter(TimeSpan.FromSeconds(20));
+                        var ct=budget.Token;
+                        saved=await Task.Run(()=>sources.RetryCache(item.Recording(),request,ct),ct);
+                    }
+                    catch { /* Preserve this entry, including failed or timed-out reads. */ }
+                    if(token.IsCancellationRequested || closing || batch!=run || items!=lastMisses)return;
+                    run.Rematched(item,saved);
+                    menu?.RefreshBatch();
+                }
+            } finally {
+                if(batch==run && !token.IsCancellationRequested) {
+                    if(run.Active)run.Stop(BatchStage.Interrupted);
+                    FinishBatch();
+                }
+            }
+        }
+
         void StopBatch()
         {
             if(!BatchActive)return;
@@ -149,8 +237,13 @@ namespace AirLyrics
             request?.Cancel();
             request?.Dispose();
             bool completed=prefs.CacheAppleWords && (BatchCount>0 || BatchFailed>0);
-            if(completed)SetBatchReport(batch.Missed.ToArray());
+            if(completed) {
+                bool uncertain=batch.Stage==BatchStage.Loop || batch.Stage==BatchStage.Changed ||
+                    batch.Stage==BatchStage.Lost || batch.Stage==BatchStage.Modes;
+                SetBatchReport(batch.Missed.ToArray(),uncertain ? null : batch.Route??lastRoute);
+            }
             if(closing)return;
+            if(retryBypass && track!=null && prefs.CacheAppleWords)Fetch(false);
             menu?.RefreshBatch();
             menu?.RefreshReport(completed && BatchFailed>0);
             notice=BatchLabel;
@@ -193,7 +286,7 @@ namespace AirLyrics
 
         async Task BatchPoll(Track sample)
         {
-            if(!BatchActive)return;
+            if(!BatchActive || batch.Stage==BatchStage.Rematching)return;
             if(!prefs.CacheAppleWords || closing) {StopBatch();return;}
             var run=batch;
             var token=batchRequest.Token;
@@ -202,12 +295,14 @@ namespace AirLyrics
             if(resuming && run.Stage==BatchStage.Waiting) {
                 // Retry this track, including a failed catalog lookup from the
                 // previous run. Never trigger another Resume from a lookup.
-                if(!loading && !checking && !Sources.Complete(result))Fetch(false);
+                if(run.Retry && !run.Passing)Fetch(true);
+                else if(!run.Passing && !loading && !checking && !Sources.Complete(result))Fetch(false);
                 else nextCheck=DateTime.UtcNow;
             }
             if(!run.Active) {FinishBatch();return;}
             if(action==BatchAction.Check)CheckBatchCache(sample,run,token);
-            else if(action==BatchAction.Next || action==BatchAction.Pause || action==BatchAction.Resume) {
+            else if(action==BatchAction.Next || action==BatchAction.Previous ||
+                action==BatchAction.Pause || action==BatchAction.Resume) {
                 menu?.RefreshBatch();
                 bool ok=false;
                 try {

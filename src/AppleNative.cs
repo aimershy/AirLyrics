@@ -74,7 +74,7 @@ namespace AirLyrics
             string url="https://itunes.apple.com/search?country="+region+
                 "&entity=song&limit=35&term="+Uri.EscapeDataString(t.Title+" "+t.Artist);
             using var req=new HttpRequestMessage(HttpMethod.Get,url);
-            req.Headers.UserAgent.ParseAdd("AirLyrics/1.11");
+            req.Headers.UserAgent.ParseAdd("AirLyrics/1.12");
             using var data=await client.SendAsync(req,token).ConfigureAwait(false);
             data.EnsureSuccessStatusCode();
             return Encoding.UTF8.GetString(await data.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
@@ -243,6 +243,41 @@ namespace AirLyrics
 
         public MatchResult Recheck(Track t,CancellationToken token) =>
             Probe(t,new NativeLookup(false),null,token).GetAwaiter().GetResult();
+
+        // A report entry has no current playback timeline. Only a verified link
+        // or one exact catalog release may identify it. Never run the fallback.
+        internal async Task<SavedLyrics> RetryCache(Track t,NativeLookup request,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            int generation=Volatile.Read(ref storeGeneration);
+            bool Enabled()=>cacheEnabled && wordCache!=null && generation==Volatile.Read(ref storeGeneration);
+            if(!Enabled() || t==null || !(t.Duration>0 && t.Duration<=86400) ||
+                string.IsNullOrWhiteSpace(t.Title) || string.IsNullOrWhiteSpace(t.Artist))return SavedLyrics.None;
+            t=new Track {Title=t.Title,Artist=t.Artist,Album=t.Album??"",Duration=t.Duration};
+            var saved=BatchCache(t,token);
+            if(saved!=SavedLyrics.None)return saved;
+
+            // Use a fresh lookup even if the caller reused a request. A previous
+            // recording's ID or decrypted data must never carry over to this one.
+            var lookup=new NativeLookup(false);
+            if(RememberedId(t)==null) {
+                if(request?.Online!=true || request.Search==null || t.Title.Length>512 ||
+                    t.Artist.Length>512 || Online.Key(t.Album)=="")return SavedLyrics.None;
+                if(!HasPrivateLyrics() && Current(t,token,out bool needsId).Length==0 && !needsId)
+                    return SavedLyrics.None;
+                if(!Enabled())return SavedLyrics.None;
+                var query=new Track {Title=t.Title,Artist=t.Artist};
+                lookup=new NativeLookup(true) {Search=(_,region,ct)=>request.Search(query,region,ct)};
+                lookup.Ids=await FindCatalogIds(t,lookup,token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if(lookup.Ids.Length!=1 || lookup.Ids[0]!=lookup.ExactId)return SavedLyrics.None;
+            }
+            if(!Enabled())return SavedLyrics.None;
+            await Probe(t,lookup,null,token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            // A displayable match is insufficient if either disk write failed.
+            return Enabled() ? BatchCache(t,token) : SavedLyrics.None;
+        }
 
         public async Task<MatchResult> Resolve(Track t,string manual,bool network,bool refresh,
             CancellationToken token,NativeLookup request=null)

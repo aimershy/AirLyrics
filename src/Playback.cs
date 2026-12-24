@@ -12,7 +12,7 @@ namespace AirLyrics
     {
         public string Title = "", Artist = "", Album = "";
         public double Duration, Position, Rate = 1;
-        public bool Playing, Paused, CanPlay, CanSkip, CanPause, Shuffle, Repeat;
+        public bool Playing, Paused, CanPlay, CanSkip, CanPrevious, CanPause, Shuffle, Repeat;
         public long SessionId;
         internal int SessionRevision,MediaRevision;
         internal double ReadAt;
@@ -76,7 +76,13 @@ namespace AirLyrics
         GlobalSystemMediaTransportControlsSession player;
         PlaybackMetadata metadata=new PlaybackMetadata();
         Track lastSample;
-        volatile Track issued;
+        sealed class PendingCommand
+        {
+            internal readonly Track Sample;
+            internal readonly BatchAction Action;
+            internal PendingCommand(Track sample,BatchAction action) {Sample=sample;Action=action;}
+        }
+        volatile PendingCommand issued;
         Task<bool> command;
         int revision,sessions,selected,reading;
         double scanAt;
@@ -113,6 +119,7 @@ namespace AirLyrics
                 Paused=info.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused,
                 CanPlay=controls?.IsPlayEnabled==true,
                 CanSkip=controls?.IsNextEnabled==true,
+                CanPrevious=controls?.IsPreviousEnabled==true,
                 CanPause=controls?.IsPauseEnabled==true,
                 Shuffle=info.IsShuffleActive??false,
                 Repeat=(info.AutoRepeatMode??Windows.Media.MediaPlaybackAutoRepeatMode.None)
@@ -162,7 +169,8 @@ namespace AirLyrics
                 sample.MediaRevision=current;
                 sample.ReadAt=Now;
                 lastSample=metadata.Apply(sample,fresh,current,sample.ReadAt);
-                if(CommandSettled(issued,sample))issued=null;
+                var pending=issued;
+                if(pending!=null && CommandSettled(pending.Sample,sample,pending.Action))issued=null;
                 return lastSample;
             }
             catch { Reset();throw; }
@@ -180,9 +188,10 @@ namespace AirLyrics
             appId.StartsWith(AppleFamily,StringComparison.OrdinalIgnoreCase);
 
         // Changing, stopped and unknown states never acknowledge an attempted resume.
-        internal static bool CommandSettled(Track sent,Track sample) =>
+        internal static bool CommandSettled(Track sent,Track sample,BatchAction action=BatchAction.None) =>
             sent!=null && sample!=null && sample.Playing!=sample.Paused &&
-            (sample.SessionId!=sent.SessionId || sample.Key!=sent.Key || sample.Playing!=sent.Playing);
+            (sample.SessionId!=sent.SessionId || sample.Key!=sent.Key || sample.Playing!=sent.Playing ||
+             (action==BatchAction.Previous && PreviousRestarted(sent,sample)));
 
         static bool Supports(Track t,BatchAction action)
         {
@@ -190,14 +199,15 @@ namespace AirLyrics
             switch(action) {
                 case BatchAction.Resume:return t.Paused && t.CanPlay;
                 case BatchAction.Next:return t.Playing && t.CanSkip;
+                case BatchAction.Previous:return t.Playing && t.CanPrevious;
                 case BatchAction.Pause:return t.Playing && t.CanPause;
                 default:return false;
             }
         }
 
-        // Never accept unknown duration as a wildcard for a transport command.
-        // A paused recording must stay at its original position until explicit resume.
-        internal static bool CanSend(Track expected,Track live,BatchAction action)
+        // Both confirmation and dispatch require a fresh sample of the same
+        // recording. Unknown duration must never act as a wildcard here.
+        static bool SameTransport(Track expected,Track live,BatchAction action)
         {
             if(!Supports(expected,action) || !Supports(live,action) ||
                 expected.SessionId<=0 || live.SessionId!=expected.SessionId ||
@@ -206,9 +216,26 @@ namespace AirLyrics
                 !(expected.Duration>0 && live.Duration>0 && live.Duration<double.PositiveInfinity &&
                     Sources.CacheKey(expected)==Sources.CacheKey(live)))return false;
             double elapsed=live.ReadAt-expected.ReadAt;
-            if(!(elapsed>=0 && elapsed<=3 && live.Updated>=expected.Updated &&
-                expected.Position>=0 && live.Position>=0 && live.Position<live.Duration-.25))return false;
+            return elapsed>=0 && elapsed<=3 && live.Updated>=expected.Updated &&
+                expected.Position>=0 && live.Position>=0 && live.Position<live.Duration-.25;
+        }
+
+        // Previous may restart the current recording. Require an updated
+        // timeline, a substantial rewind and a sample near the beginning.
+        // This only acknowledges the command. The queue decides what to do next.
+        internal static bool PreviousRestarted(Track sent,Track sample) =>
+            SameTransport(sent,sample,BatchAction.Previous) &&
+            sample.ReadAt>sent.ReadAt && sample.Updated>sent.Updated &&
+            sent.Position>=3 && sent.Duration-sent.Position>Math.Max(3,3*sent.Rate) &&
+            sample.Position<=1.5 && sent.Position-sample.Position>=2;
+
+        internal static bool CanSend(Track expected,Track live,BatchAction action)
+        {
+            if(!SameTransport(expected,live,action))return false;
+            // Only an unchanged paused position may resume. A rewind is never
+            // valid progress in the pre-dispatch check, even for Previous.
             if(action==BatchAction.Resume)return Math.Abs(live.Position-expected.Position)<=.001;
+            double elapsed=live.ReadAt-expected.ReadAt;
             return live.Position>=expected.Position-.1 &&
                 live.Position<=expected.Position+elapsed*Math.Max(1,live.Rate)+2;
         }
@@ -253,11 +280,12 @@ namespace AirLyrics
                         if(!CanSend(expected,live,action) || budget.IsCancellationRequested || !Current())return false;
                         // A timed-out dispatch has an unknown outcome. Wait for a
                         // confirmed status or recording change before allowing another.
-                        issued=expected;
+                        issued=new PendingCommand(expected,action);
                         var operation=action switch {
                             BatchAction.Resume=>session.TryPlayAsync(),
                             BatchAction.Pause=>session.TryPauseAsync(),
                             BatchAction.Next=>session.TrySkipNextAsync(),
+                            BatchAction.Previous=>session.TrySkipPreviousAsync(),
                             _=>throw new InvalidOperationException()
                         };
                         return await operation.AsTask(budget.Token).ConfigureAwait(false) &&
