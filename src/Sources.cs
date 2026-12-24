@@ -24,6 +24,7 @@ namespace AirLyrics
         public double GlobalAdvance = 0;
         public bool AutoSync = true;
         public bool CacheAppleWords = true;
+        public bool AutoSkipMissing = false;
         public bool LockOnStart = false, Second = true, OnlineEnabled = true, Panel = false, Highlight = true, Translation = true;
         public double? Left, Top;
         public Dictionary<string, double> Adjustments = new Dictionary<string, double>();

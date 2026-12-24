@@ -90,6 +90,7 @@ namespace AirLyrics
                 if(!closing && !IsMouseOver)leave.Start();
             };
             panel.OpenAt(Forms.Cursor.Position);
+            panel.RefreshReport(reportPending);
         }
         void Import()
         {

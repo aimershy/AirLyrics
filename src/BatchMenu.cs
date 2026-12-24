@@ -16,10 +16,12 @@ namespace AirLyrics
         {
             const string QueueIcon="M3 5 H21 M3 11 H12 M3 17 H10 M15 11 L22 16 L15 21 Z";
             const string StopIcon="M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 M9 9 H15 V15 H9 Z";
+            const string SkipIcon="M5 4.5 L16 12 L5 19.5 Z M19 4.5 V19.5";
             const string BatchNotice="轻词只处理 Apple Music 当前播放队列。每首歌都会实际播放。";
             const string BatchRules="只计入已核实并保存的 Apple Music 原版歌词。逐字歌词确认后即可切歌。若只有逐行歌词，等满 20 秒才计入本批并切歌。";
-            const string BatchTimeout="到时仍无可用原版，或等待期间已临近曲末，轻词会停止批量缓存并尝试暂停。其他平台补词和手动导入不算原版。";
-            Press batchButton,batchStart;
+            const string BatchSkipHint="等满 20 秒仍未核实苹果原版歌词时，开启则将本曲记入「未缓存歌曲」并切歌，关闭则停止批量缓存并尝试暂停。";
+            const string BatchTimeout="等待期间若已临近曲末，轻词仍会停止并尝试暂停。其他平台补词和手动导入不算原版。";
+            Press batchButton,batchStart,batchAutoSkip;
             TextBlock batchCount,batchMessage,batchHint,batchStartLabel;
             StackPanel batchLines;
             bool? showingStop;
@@ -42,7 +44,7 @@ namespace AirLyrics
             internal void RefreshBatch()
             {
                 if(done || batchButton==null)return;
-                PaintBatch(host.BatchActive,host.BatchCount,host.BatchStatus,host.BatchEntry);
+                PaintBatch(host.BatchActive,host.BatchCount,host.BatchMenuStatus,host.BatchEntry);
             }
             void PaintBatch(bool active,int count,string message,BatchStartMode entry)
             {
@@ -71,8 +73,10 @@ namespace AirLyrics
                     AutomationProperties.SetItemStatus(batchButton,(value+" "+message).Trim());
                 }
                 batchMessage.Visibility=message.Length>0?Visibility.Visible:Visibility.Collapsed;
-                if(batchStart!=null && sheet.Visibility==Visibility.Visible && batchStart.IsDescendantOf(sheet))
+                if(batchStart!=null && sheet.Visibility==Visibility.Visible && batchStart.IsDescendantOf(sheet)) {
+                    batchAutoSkip.IsEnabled=!active && entry!=BatchStartMode.Busy;
                     PaintBatchEntry(active?BatchStartMode.Busy:entry);
+                }
             }
 
             void PaintBatchEntry(BatchStartMode entry)
@@ -179,6 +183,19 @@ namespace AirLyrics
                 instructions.Margin=new Thickness(0,12,0,12);
                 body.Children.Add(instructions);
                 body.Children.Add(Paragraph(BatchRules,fg));
+                var skipOptions=new StackPanel {Margin=new Thickness(3,2,3,9)};
+                batchAutoSkip=Toggle("batch-auto-skip",SkipIcon,T("自动跳过"),()=>p.AutoSkipMissing,value=>{
+                    if(!done && !host.BatchActive && batchAutoSkip.IsEnabled && sheet.Visibility==Visibility.Visible)
+                        p.AutoSkipMissing=value;
+                });
+                var skipHint=Paragraph(BatchSkipHint,dim,12.5);
+                skipHint.Margin=new Thickness(9,0,9,0);
+                AutomationProperties.SetHelpText(batchAutoSkip,skipHint.Text);
+                skipOptions.Children.Add(batchAutoSkip);
+                skipOptions.Children.Add(skipHint);
+                var skipCard=Box(Ink(Dark?"#10FFFFFF":"#0C222F4F"),12,skipOptions);
+                skipCard.Margin=new Thickness(0,11,0,3);
+                body.Children.Add(skipCard);
                 var timeout=Paragraph(BatchTimeout,dim,12.5);
                 timeout.Margin=new Thickness(0,7,0,0);
                 body.Children.Add(timeout);

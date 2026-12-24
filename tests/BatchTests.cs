@@ -140,7 +140,8 @@ namespace AirLyrics
                     batch.Observe(t,now+=.42);
                 }
             }
-            Check(next==181 && pauses==1 && batch.Count==181 && position==182 &&
+            Check(!batch.AutoSkip && next==181 && pauses==1 && batch.Count==181 && position==182 &&
+                batch.Missed.Count==1 && batch.Missed[0].Title=="Demo 182" &&
                 verifications>181 && batch.Stage==BatchStage.Paused,"automatic queue stops on the first missing song");
             Console.WriteLine("PASS simulated queue: 180 word advances, one line advance, one pause without an original");
         }
@@ -217,19 +218,19 @@ namespace AirLyrics
             Console.WriteLine("PASS paused batch: explicit resume, recheck current song, stop on miss or changed session");
         }
 
-        static QueueBatch FinalRead(bool pending=false)
+        static QueueBatch FinalRead(bool pending=false,bool autoSkip=false,SavedLyrics prior=SavedLyrics.Line)
         {
-            var run=new QueueBatch(Sample(),0);
+            var run=new QueueBatch(Sample(),0,autoSkip:autoSkip);
             for(int i=1;i<20;i++) {
                 var action=run.Observe(Sample(),i);
                 Check(!run.FinalCheck && (action==BatchAction.None || action==BatchAction.Check),
-                    "line timing must wait the full 20 seconds for words");
-                if(action==BatchAction.Check)run.Checked(run.Index,i,SavedLyrics.Line);
+                    "lines and misses must wait the full 20 seconds for words");
+                if(action==BatchAction.Check)run.Checked(run.Index,i,prior);
             }
-            Check(run.HasLines && run.Observe(Sample(),19.99)==BatchAction.Check && !run.FinalCheck,
-                "the last ordinary check does not authorize a line-only skip");
+            Check(run.HasLines==(prior==SavedLyrics.Line) && run.Observe(Sample(),19.99)==BatchAction.Check &&
+                !run.FinalCheck && run.Missed.Count==0,"a regular check cannot authorize an unverified skip");
             int previous=run.Index;
-            if(!pending)run.Checked(previous,19.99,SavedLyrics.Line);
+            if(!pending)run.Checked(previous,19.99,prior);
             Check(run.Observe(Sample(),20)==BatchAction.Check && run.FinalCheck && run.Checking &&
                 run.Index>previous && run.Count==0,"deadline supersedes both recent and pending checks");
             if(pending) {
@@ -319,7 +320,8 @@ namespace AirLyrics
             Check(b.Observe(Sample(),20)==BatchAction.Check && b.FinalCheck && b.Count==0,
                 "even a missing original gets a final read");
             b.Checked(b.Index,20.1,SavedLyrics.None);
-            Check(b.Observe(Sample(),20.2)==BatchAction.Pause && b.Count==0,"pause without an original");
+            Check(b.Observe(Sample(),20.2)==BatchAction.Pause && b.Count==0 &&
+                b.Missed.Count==1 && !b.AutoSkip,"pause and report without an original by default");
             b.CommandFinished(true,20.3);
             Check(b.Active && b.Observe(Sample(),20.4)==BatchAction.None,"pause acknowledgement required");
             b.Observe(Sample(playing:false),20.7);
@@ -338,6 +340,119 @@ namespace AirLyrics
             b.Observe(shortOne,.5);
             b.CommandFinished(true,.6);
             Check(b.Observe(shortOne,5)==BatchAction.None && b.Stage==BatchStage.NoPause,"pause unconfirmed");
+        }
+
+        static void AutoSkip()
+        {
+            QueueBatch Pending()=>FinalRead(pending:true,autoSkip:true,prior:SavedLyrics.None);
+            var run=Pending();
+            int index=run.Index;
+            run.Checked(index,20.1,SavedLyrics.None);
+            Check(run.AutoSkip && run.Observe(Sample(),20.2)==BatchAction.Next &&
+                run.Count==0 && run.Missed.Count==1,"skip exactly one confirmed miss");
+            var miss=run.Missed[0];
+            Check(miss.Title=="A" && miss.Artist=="Demo" && miss.Album=="Example" && miss.Duration==210,
+                "report the missed recording");
+            Check(run.Observe(Sample(),20.3)==BatchAction.None,"no retry during skip");
+            run.CommandFinished(true,20.4);
+            Check(run.Observe(Sample(),20.5)==BatchAction.None && run.Missed.Count==1,
+                "stale title after a skip cannot duplicate the report");
+            run.Observe(Sample("B"),21);
+            run.Observe(Sample("B"),22);
+            Check(run.Observe(Sample("B"),23)==BatchAction.Check,"verify the new recording");
+            run.Checked(index,23.01,SavedLyrics.None);
+            Check(run.Checking && !run.FinalCheck,"ignore the previous recording's delayed callback");
+            run.Checked(run.Index,23.1,SavedLyrics.Word);
+            Check(run.Observe(Sample("B"),23.2)==BatchAction.Next && run.Count==1,"normal advance after a skip");
+            run.CommandFinished(true,23.3);
+            Check(run.Observe(Sample(),24)==BatchAction.None && run.Stage==BatchStage.Loop &&
+                run.Missed.Count==1 && run.Count==1,"a repeated miss ends the batch without duplicate results");
+
+            run=Pending();
+            run.Checked(run.Index,20.1,SavedLyrics.None);
+            Check(run.Observe(Sample(next:false),20.2)==BatchAction.None && run.Stage==BatchStage.End &&
+                run.Missed.Count==1 && run.Count==0,"report a missing final track without sending a command");
+            run=Pending();
+            Check(run.Observe(Sample(),21.99)==BatchAction.None && run.Missed.Count==0 &&
+                run.Observe(Sample(),22)==BatchAction.Next && run.Missed.Count==1,"a stalled final read is bounded");
+            run.Checked(run.Index,22.01,SavedLyrics.Word);
+            run.CommandFinished(false,22.1);
+            Check(run.Stage==BatchStage.NoNext && run.Observe(Sample(),23)==BatchAction.None &&
+                run.Count==0 && run.Missed.Count==1,"late success and a failed skip never cause retries");
+            foreach(var saved in new[]{SavedLyrics.Word,SavedLyrics.Line}) {
+                run=Pending();
+                run.Checked(run.Index,21.7,saved);
+                Check(run.Observe(Sample(),21.8)==BatchAction.Next && run.Count==1 && run.Missed.Count==0,
+                    "a late original is a success, not a skip");
+            }
+            run=FinalRead(autoSkip:true);
+            Check(run.Observe(Sample(),22)==BatchAction.Pause && run.HasLines &&
+                run.Count==0 && run.Missed.Count==0,"a stalled recheck cannot turn known lines into a miss");
+            run=FinalRead(autoSkip:true);
+            run.Checked(run.Index,22.01,SavedLyrics.None);
+            Check(run.Observe(Sample(),22.2)==BatchAction.Pause && run.HasLines && run.Missed.Count==0,
+                "a late empty callback cannot erase known lines between two polls");
+            run=FinalRead(autoSkip:true);
+            var ending=Sample();ending.Position=208;
+            Check(run.Observe(ending,20.1)==BatchAction.Pause && run.HasLines && run.Missed.Count==0,
+                "preserve known lines at a natural boundary during final read");
+
+            run=new QueueBatch(Sample(),0,autoSkip:true);
+            Check(run.Observe(ending,1)==BatchAction.Pause && run.Missed.Count==1,
+                "an early ending still pauses, never skips");
+            run=new QueueBatch(Sample(),0,autoSkip:true);
+            for(int i=1;i<=19;i++)run.Observe(Sample(),i);
+            run.Stop();
+            Check(run.Observe(Sample(),20)==BatchAction.None && run.Missed.Count==0,
+                "a user stop before the deadline is not a miss");
+            run=new QueueBatch(Sample(),0,autoSkip:true);
+            for(int i=1;i<=19;i++)run.Observe(Sample(),i);
+            Check(run.Observe(Sample(),22)==BatchAction.Pause && !run.FinalCheck && run.Missed.Count==1,
+                "a delayed poll can report a miss but cannot skip without a final read");
+            run=Pending();
+            int stale=run.Index;
+            run.Invalidate();
+            run.Checked(stale,21,SavedLyrics.None);
+            Check(run.Observe(Sample(),22)!=BatchAction.Next && run.Missed.Count==0,
+                "a rematch invalidates the check and its timeout");
+            foreach(var change in new Action<Track>[] {
+                t=>t.MediaRevision++, t=>t.SessionRevision++, t=>t.SessionId++, t=>t.Duration+=.08,
+                t=>t.Title="Other", t=>{t.Playing=false;t.Paused=true;}
+            }) {
+                run=Pending();
+                var changed=Sample();change(changed);
+                Check(run.Observe(changed,22)!=BatchAction.Next && run.Missed.Count==0,
+                    "never skip on an interrupted or replaced final read");
+            }
+        }
+
+        static void MixedLimit()
+        {
+            var batch=new QueueBatch(Sample("Mix 0"),0,autoSkip:true);
+            double now=0;
+            for(int i=0;i<4096;i++) {
+                var t=Sample("Mix "+i);
+                if(i!=0)Check(batch.Observe(t,++now)==BatchAction.None && !batch.FinalCheck,"fresh track");
+                var proof=i<=1 || i==4095 ? SavedLyrics.None : i==2 ? SavedLyrics.Line : SavedLyrics.Word;
+                BatchAction action=BatchAction.None;
+                int elapsed=0;
+                while(elapsed<21 && batch.Active) {
+                    elapsed++;
+                    action=batch.Observe(t,++now);
+                    if(action==BatchAction.Check)batch.Checked(batch.Index,now,proof);
+                    else if(action!=BatchAction.None)break;
+                }
+                Check(elapsed==(proof==SavedLyrics.Word ? 3 : 21),"mixed queue honors each timing deadline");
+                if(i==4095)Check(action==BatchAction.None && batch.Stage==BatchStage.Limit,
+                    "the combined limit must not request a 4097th track");
+                else {
+                    Check(action==BatchAction.Next,"exactly one advance for each earlier recording");
+                    batch.CommandFinished(true,now);
+                }
+            }
+            Check(batch.Count==4093 && batch.Missed.Count==3 && batch.Missed[0].Title=="Mix 0" &&
+                batch.Missed[1].Title=="Mix 1" && batch.Missed[2].Title=="Mix 4095","success and miss totals stay separate and ordered");
+            Console.WriteLine("PASS batch auto-skip: consecutive misses, 4093 saved + 3 misses, ordered report, queue limit");
         }
 
         static void Proof()
@@ -383,7 +498,7 @@ namespace AirLyrics
 
         internal static void Run()
         {
-            try {Transitions();ProofLifetime();PausedStart();LineOnly();Missing();Proof();SimulatedQueue();}
+            try {Transitions();ProofLifetime();PausedStart();LineOnly();Missing();Proof();SimulatedQueue();AutoSkip();MixedLimit();}
             catch(Exception e) {Console.WriteLine(e.Message);throw;}
             Console.WriteLine("PASS batch queue: verified cache, pause on miss, stable sessions, stop, no retries or loops");
         }

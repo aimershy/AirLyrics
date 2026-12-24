@@ -216,6 +216,7 @@ namespace AirLyrics {
             ClockTests.Run();
             PlaybackTests.Run();
             BatchTests.Run();
+            BatchReportStoreTests.Run();
             UpgradeTests.Run();
             NativeTests.Run();
             PreloadTests.Run();

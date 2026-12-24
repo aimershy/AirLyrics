@@ -19,13 +19,16 @@ namespace AirLyrics
     // Next is a request, not an acknowledgement that the next track is playing.
     internal sealed class QueueBatch
     {
-        const double WaitSeconds=20, FinalReadBudget=2, TransitionSeconds=10;
+        const double WaitSeconds=20, FinalReadBudget=2, TransitionSeconds=10, SettleSeconds=1.5;
         readonly HashSet<string> seen=new HashSet<string>(StringComparer.Ordinal);
+        readonly List<BatchMiss> missed=new List<BatchMiss>();
         readonly long session;
         Track current;
         double started,stable,probeAt,commandAt,lastSample;
         int samples;
         SavedLyrics proof;
+        internal bool AutoSkip {get;}
+        internal IReadOnlyList<BatchMiss> Missed {get;}
         internal bool HasLines=>proof==SavedLyrics.Line;
         internal int Count {get;private set;}
         internal BatchStage Stage {get;private set;}
@@ -52,8 +55,10 @@ namespace AirLyrics
             return BatchStartMode.ManualPlay;
         }
 
-        internal QueueBatch(Track first,double now,BatchStartMode choice=BatchStartMode.Ready)
+        internal QueueBatch(Track first,double now,BatchStartMode choice=BatchStartMode.Ready,bool autoSkip=false)
         {
+            AutoSkip=autoSkip;
+            Missed=missed.AsReadOnly();
             session=first.SessionId;
             var actual=Entry(first,true,true,false);
             if(actual==BatchStartMode.Modes)Stop(BatchStage.Modes);
@@ -87,7 +92,22 @@ namespace AirLyrics
         internal void Invalidate()
         {
             if(Stage!=BatchStage.Waiting)return;
+            // A rematch or a new media revision during the last read must not
+            // spend the previous request's timeout as permission to skip.
+            if(FinalCheck || lastSample-started>=WaitSeconds-SettleSeconds) {samples=0;stable=lastSample;}
             Index++;Checking=FinalCheck=false;proof=SavedLyrics.None;
+        }
+
+        BatchAction Advance(Track sample)
+        {
+            Checking=false;
+            if(!sample.CanSkip)Stop(BatchStage.End);
+            else if(Count+missed.Count>=4096)Stop(BatchStage.Limit);
+            else {
+                Stage=BatchStage.SendingNext;
+                return BatchAction.Next;
+            }
+            return BatchAction.None;
         }
 
         internal BatchAction Observe(Track sample,double now)
@@ -136,7 +156,7 @@ namespace AirLyrics
                 } else if(sample.Key!=current.Key)Begin(sample,now);
                 return BatchAction.None;
             }
-            if(!sample.Playing)Stop(BatchStage.Stopped);
+            if(!sample.Playing || sample.Paused)Stop(BatchStage.Stopped);
             else if(sample.Key!=current.Key)Stop(BatchStage.Changed);
             if(!Active)return BatchAction.None;
 
@@ -155,34 +175,35 @@ namespace AirLyrics
             samples++;
             bool valid=sample.Duration>0 && !string.IsNullOrWhiteSpace(sample.Title);
             bool nearEnd=valid && sample.Duration-sample.Position<=Math.Max(3,3*sample.Rate);
-            bool settled=valid && samples>=2 && now-stable>=1.5;
+            bool settled=valid && samples>=2 && now-stable>=SettleSeconds;
             bool due=now-started>=WaitSeconds;
             bool inBudget=now-started<WaitSeconds+FinalReadBudget;
             // Lines may advance only on the fresh read at the deadline. A previous
             // observation (even 100 ms earlier) cannot authorize that command.
-            bool accepted=proof==SavedLyrics.Word || (proof==SavedLyrics.Line && due && FinalCheck);
+            bool accepted=proof==SavedLyrics.Word || (proof==SavedLyrics.Line && due && FinalCheck && !Checking);
             if(accepted && settled && (!FinalCheck || inBudget)) {
-                Checking=false;Count++;
-                if(!sample.CanSkip)Stop(BatchStage.End);
-                else if(Count>=4096)Stop(BatchStage.Limit);
-                else {
-                    Stage=BatchStage.SendingNext;
-                    return BatchAction.Next;
-                }
-                return BatchAction.None;
+                Count++;
+                return Advance(sample);
             }
             if(due && !nearEnd && settled && inBudget) {
                 if(!FinalCheck) {
                     // Supersede even a pending lookup. The final check is disk only,
                     // so a hung provider cannot delay the decision or race the result.
-                    Invalidate();
+                    // Keep earlier line evidence for reporting if this read
+                    // hangs. Only its own callback can qualify lines for Next.
+                    Index++;
                     FinalCheck=Checking=true;
                     return BatchAction.Check;
                 }
                 if(Checking)return BatchAction.None;
             }
             if(due || nearEnd) {
+                bool finalMiss=due && settled && FinalCheck && (!Checking || !inBudget);
                 Checking=false;
+                if(proof==SavedLyrics.None && ((due && settled) || nearEnd)) {
+                    missed.Add(new BatchMiss(sample));
+                    if(AutoSkip && finalMiss && !nearEnd)return Advance(sample);
+                }
                 if(!sample.CanPause) {Stop(BatchStage.NoPause);return BatchAction.None;}
                 Stage=BatchStage.SendingPause;
                 return BatchAction.Pause;
@@ -200,6 +221,9 @@ namespace AirLyrics
         internal void Checked(int index,double now,SavedLyrics saved)
         {
             if(!Checking || index!=Index || Stage!=BatchStage.Waiting)return;
+            // The deadline can pass between media polls. A late empty result
+            // must not erase the last known line copy or authorize its skip.
+            if(FinalCheck && now-started>=WaitSeconds+FinalReadBudget && saved==SavedLyrics.None)return;
             proof=saved;
             Checking=false;
             probeAt=now+.85;

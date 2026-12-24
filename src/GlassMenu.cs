@@ -123,7 +123,7 @@ namespace AirLyrics
                 var extra=Group();
                 var appleCache=Toggle("apple-cache",LyricsCache,T("缓存苹果原版歌词"),
                     ()=>p.CacheAppleWords,v=>{host.SetCacheAppleWords(v);RefreshAppleCache();RefreshBatch();});
-                string cacheTip=T("已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空轻词保存的两种缓存。");
+                string cacheTip=T("已核实的 Apple Music 原版逐字和逐行歌词分别在本机加密保存。\n关闭后会清空两种缓存和未缓存歌曲清单。");
                 appleCache.ToolTip=cacheTip;
                 AutomationProperties.SetHelpText(appleCache,cacheTip);
                 extra.Children.Add(appleCache);
@@ -149,6 +149,7 @@ namespace AirLyrics
                 RefreshAppleCache();
                 Rule(extra);
                 extra.Children.Add(BatchRow());
+                extra.Children.Add(ReportRow());
                 Rule(extra);
                 var autoSync=Toggle("auto-sync",Sync,T("自动校准"),()=>p.AutoSync,v=>host.SetAutoSync(v));
                 autoSync.ToolTip=T("切歌时自动对齐，播放中持续纠偏。手动校准仍生效。");

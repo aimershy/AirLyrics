@@ -42,6 +42,8 @@ namespace AirLyrics
                 if(!p.CacheAppleWords || !legacy.CacheAppleWords || !upgraded.CacheAppleWords ||
                     upgraded.OnlineEnabled || !earlier.CacheAppleWords)
                     throw new Exception("Apple lyric caches must default on independently of old panel and network settings");
+                if(p.AutoSkipMissing || legacy.AutoSkipMissing || earlier.AutoSkipMissing || upgraded.AutoSkipMissing)
+                    throw new Exception("Auto-skip must default off on upgrade");
                 if(!p.AutoSync || !legacy.AutoSync)
                     throw new Exception("automatic sync must default on with new and legacy settings");
                 var appleTitles=new[]{"缓存苹果原版歌词","快取蘋果原版歌詞",
@@ -56,6 +58,8 @@ namespace AirLyrics
                 var batchStarts=new[]{"开始自动切歌","開始自動切歌","Start auto-advance","自動で曲を進める"};
                 var batchResumes=new[]{"继续播放并缓存","繼續播放並快取","Resume & cache","再生を再開して保存"};
                 var batchStops=new[]{"停止批量缓存","停止批次快取","Stop caching","一括保存を停止"};
+                var skipLabels=new[]{"自动跳过","自動跳過","Auto-skip","自動スキップ"};
+                var reportLabels=new[]{"未缓存歌曲","未快取歌曲","Uncached songs","未保存の曲"};
                 var batchHints=new HashSet<string>();
                 var batchNotices=new HashSet<string>();
                 var batchRules=new HashSet<string>();
@@ -184,7 +188,26 @@ namespace AirLyrics
                     if(!batchStart.IsEnabled || batchStartLabel.Text!=batchStarts[k] ||
                         batchHint.Visibility!=Visibility.Collapsed || host.BatchActive)
                         throw new Exception("batch must wait for explicit confirmation "+code);
+                    if(AutomationProperties.GetName(batchAutoSkip)!=skipLabels[k] ||
+                        !AutomationProperties.GetHelpText(batchAutoSkip).Contains(reportLabels[k]) ||
+                        AutomationProperties.GetItemStatus(batchAutoSkip)!="0")
+                        throw new Exception("auto-skip description and initial state "+code);
+                    Click("batch-auto-skip");
+                    if(!p.AutoSkipMissing || host.BatchActive ||
+                        !serializer.Deserialize<Preferences>(serializer.Serialize(p)).AutoSkipMissing ||
+                        AutomationProperties.GetItemStatus(batchAutoSkip)!="1")
+                        throw new Exception("auto-skip must persist without starting a run");
+                    // Reopen the sheet to check the persisted position, after the switch animation.
+                    Click("batch-cancel");Click("apple-batch");
+                    PaintBatch(false,0,"",BatchStartMode.Ready);
+                    if(AutomationProperties.GetItemStatus(batchAutoSkip)!="1")throw new Exception("reopen auto-skip");
                     if(k==0)RenderMenu("batch");
+                    PaintBatch(true,0,"",BatchStartMode.Busy);
+                    Click("batch-auto-skip");
+                    if(batchAutoSkip.IsEnabled || !p.AutoSkipMissing)throw new Exception("changing a live run");
+                    PaintBatch(false,0,"",BatchStartMode.Ready);
+                    Click("batch-auto-skip");
+                    if(p.AutoSkipMissing)throw new Exception("auto-skip remains optional");
                     PaintBatch(false,0,"",BatchStartMode.ManualPlay);
                     if(batchStart.IsEnabled || batchHint.Visibility!=Visibility.Visible)
                         throw new Exception("manual playback required "+code);
@@ -215,6 +238,41 @@ namespace AirLyrics
                         !batchCount.Text.Contains("120") || host.BatchActive || done)
                         throw new Exception("batch result must remain visible "+code);
                     RefreshBatch();
+                    if(reportRow.Visibility!=Visibility.Collapsed)throw new Exception("no stale report entry");
+                    if(k==0)TestReportCompletion();
+                    var fixture=new[]{
+                        new BatchMiss(new Track {Title="晚风来信",Artist="林间",Album="海岸线",Duration=242}),
+                        new BatchMiss(new Track {Title="A Quiet Crossing",Artist="Luna North",Album="Tides",Duration=196}),
+                        new BatchMiss(new Track {Title="晚风来信",Artist="林间",Album="城市现场",Duration=273}),
+                        new BatchMiss(new Track {Title="星光以北",Artist="许舟",Album="返航",Duration=229})
+                    };
+                    host.SetBatchReport(fixture);
+                    RefreshReport(host.reportPending);
+                    Layout();
+                    var report=All(sheet).OfType<ReportList>().Single();
+                    var rows=All(report).OfType<TextBlock>().Select(x=>x.Text).ToArray();
+                    if(reportRow.Visibility!=Visibility.Visible || ReportTitle!=reportLabels[k] ||
+                        sheet.Visibility!=Visibility.Visible || host.reportPending || report.Items.Count!=4 ||
+                        rows.Count(t=>t=="晚风来信")!=2 || !rows.Contains("4:02") || !rows.Contains("4:33") ||
+                        !rows.Contains("林间 · 城市现场") || !rows.Contains("林间 · 海岸线"))
+                        throw new Exception("misses preserve editions, credits and durations "+code);
+                    if(k==0)RenderMenu("batch-report");
+                    Click("batch-report-close");
+                    if(sheet.Visibility!=Visibility.Collapsed)throw new Exception("report dismiss");
+                    host.SetBatchReport(Enumerable.Repeat(fixture[0],4096).ToArray());
+                    RefreshReport();
+                    Click("batch-report");Layout();
+                    report=All(sheet).OfType<ReportList>().Single();
+                    if(report.Items.Count!=4096 || All(report).OfType<ListBoxItem>().Count()>60)
+                        throw new Exception("avoid building all long queue rows");
+                    report.ScrollIntoView(report.Items[4095]);
+                    Layout();
+                    if(!All(report).OfType<TextBlock>().Any(x=>x.Text=="4096"))
+                        throw new Exception("last uncached song is reachable");
+                    Click("batch-report-close");
+                    host.SetBatchReport(Array.Empty<BatchMiss>());RefreshReport();
+                    if(reportRow.Visibility!=Visibility.Collapsed || host.reportPending || host.BatchActive)
+                        throw new Exception("clean run replaces previous misses");
                     for(int i=0;i<Palette.Count;i++){
                         int before=p.Theme;
                         host.PreviewColor(i);
@@ -287,6 +345,30 @@ namespace AirLyrics
                 if(scroll.ScrollableHeight<=0 || scroll.ComputedVerticalScrollBarVisibility!=Visibility.Visible)
                     throw new Exception("small-screen settings must scroll");
             }
+            void TestReportCompletion()
+            {
+                // Use the real completion path without a playback session or media commands.
+                var sample=new Track {Title="Synthetic last track",Artist="Sample",Duration=184,
+                    SessionId=1,Playing=true,CanSkip=false,CanPause=true};
+                var run=host.batch=new QueueBatch(sample,0,autoSkip:true);
+                for(int i=1;i<=20;i++)
+                    if(run.Observe(sample,i)==BatchAction.Check)run.Checked(run.Index,i,SavedLyrics.None);
+                if(run.Observe(sample,20.2)!=BatchAction.None || run.Stage!=BatchStage.End)
+                    throw new Exception("last track should finish the queue");
+                host.menu=this;
+                host.FinishBatch();Layout();
+                if(host.lastMisses.Length!=1 || host.BatchFailed!=1 || host.BatchCount!=0 ||
+                    host.reportPending || sheet.Visibility!=Visibility.Visible ||
+                    !All(sheet).OfType<TextBlock>().Any(t=>t.Text==sample.Title))
+                    throw new Exception("end-of-run list in open settings");
+                sheet.Visibility=Visibility.Collapsed;
+                host.menu=null;host.batch=null;
+                host.SetBatchReport(Array.Empty<BatchMiss>());
+                host.noticeUntil=DateTime.MinValue;
+                RefreshBatch();RefreshReport();
+                Console.WriteLine("PASS batch summary for an uncached last song");
+            }
+
             internal void RenderMenu(string name)
             {
                 Layout();

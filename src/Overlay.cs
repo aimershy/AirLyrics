@@ -104,6 +104,7 @@ namespace AirLyrics
                 if(automatic && prefs.LockOnStart)SetLocked(true,false);
                 else EnsureLayer(true);
                 if(!ephemeral) {
+                    ReadBatchReport();
                     StartWatcher();
                     if(prefs.CacheAppleWords)PreloadAppleWords();
                 }
@@ -114,6 +115,8 @@ namespace AirLyrics
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged;
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
                 menu?.Close();icon?.Dispose();
+                // Closing Apple Music can end the run. Let its last local write finish.
+                if(!reportWrite.IsCompleted)reportWrite.Wait(1500);
             };
         }
         void DisplayChanged(object s,EventArgs e) => Dispatcher.BeginInvoke(new Action(()=>{SizeOverlay(true);EnsureLayer(true);}));
@@ -145,8 +148,11 @@ namespace AirLyrics
         }
         async void SetCacheAppleWords(bool enabled)
         {
-            if(!enabled)StopBatch();
             prefs.CacheAppleWords=enabled;
+            if(!enabled) {
+                StopBatch();
+                SetBatchReport(Array.Empty<BatchMiss>());
+            }
             if(ephemeral)return;
             lookup?.Cancel();
             preloadRequest?.Cancel();
@@ -405,7 +411,8 @@ namespace AirLyrics
                 Title=label;
                 if(tray!=null) {
                     var tooltip=T("轻词")+"  ·  "+currentStatus+"\n"+T("单击显示并解锁，右键设置");
-                    tray.Text=tooltip.Length<=63?tooltip:T("轻词")+"  ·  "+currentStatus;
+                    if(tooltip.Length>63)tooltip=T("轻词")+"  ·  "+currentStatus;
+                    tray.Text=tooltip.Length<=63?tooltip:tooltip.Substring(0,62)+"…";
                 }
             }
             menu?.RefreshStatus(currentStatus);

@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -11,6 +12,37 @@ namespace AirLyrics
         CancellationTokenSource batchRequest;
         bool BatchActive=>batch?.Active==true;
         int BatchCount=>batch?.Count??0;
+        int BatchFailed=>batch?.Missed.Count??0;
+        readonly BatchReportStore reportStore=new BatchReportStore(Preferences.Folder);
+        BatchMiss[] lastMisses=Array.Empty<BatchMiss>();
+        bool reportPending;
+        Task<bool> reportWrite=Task.FromResult(true);
+
+        async void ReadBatchReport()
+        {
+            if(ephemeral)return;
+            if(!prefs.CacheAppleWords) {SetBatchReport(Array.Empty<BatchMiss>());return;}
+            var revision=reportWrite;
+            var saved=await Task.Run(reportStore.Load);
+            if(closing || revision!=reportWrite || !prefs.CacheAppleWords)return;
+            lastMisses=saved;
+            menu?.RefreshReport();
+        }
+
+        // Keep exactly one completed batch. Serialize replacement and cache-off
+        // cleanup so that an older background write cannot restore a cleared list.
+        async void SetBatchReport(BatchMiss[] items)
+        {
+            lastMisses=items;
+            reportPending=items.Length>0;
+            if(!closing)menu?.RefreshReport();
+            if(ephemeral)return;
+            var write=reportWrite=reportWrite.ContinueWith(_=>reportStore.Save(items),TaskScheduler.Default);
+            if(!await write && !closing && write==reportWrite)
+                Flash(BatchText("未缓存清单未能写入磁盘","未快取清單未能寫入磁碟",
+                    "Could not save the report","一覧を保存できませんでした"));
+        }
+
         BatchStartMode BatchEntry=>QueueBatch.Entry(
             ephemeral || misses>0 || (track!=null && BatchTime-track.ReadAt>3) ? null : track,
             prefs.CacheAppleWords,cacheChange.IsCompleted,closing || BatchActive);
@@ -35,6 +67,8 @@ namespace AirLyrics
                             "Checking saved lyrics","保存した歌詞を確認中");
                         if(batch.HasLines)return string.Format(BatchText("已存逐行 · {0} 秒后切歌","已存逐行 · {0} 秒後切歌",
                             "Lines saved · next in {0}s","行を保存済み · {0} 秒後に次の曲へ"),batch.Remaining(BatchTime));
+                        if(batch.AutoSkip)return string.Format(BatchText("未缓存 · {0} 秒后跳过","未快取 · {0} 秒後略過",
+                            "Pending · skip in {0}s","未保存 · あと {0} 秒でスキップ"),batch.Remaining(BatchTime));
                         return string.Format(BatchText("等待原版 · {0} 秒","等待原版 · {0} 秒",
                             "Checking · {0}s","原版を確認中 · {0} 秒"),batch.Remaining(BatchTime));
                     case BatchStage.SendingNext:
@@ -74,14 +108,21 @@ namespace AirLyrics
             }
         }
 
-        string BatchLabel=>string.Format(BatchText("已确认 {0} 首","已確認 {0} 首",
-            "{0} verified","{0} 曲を確認"),BatchCount)+"  ·  "+BatchStatus;
+        string BatchTotals=>BatchFailed==0
+            ? string.Format(BatchText("已确认 {0} 首","已確認 {0} 首","{0} verified","{0} 曲を確認"),BatchCount)
+            : string.Format(BatchText("已确认 {0} · 未缓存 {1}","已確認 {0} · 未快取 {1}",
+                "{0} verified · {1} uncached","確認済み {0} · 未保存 {1}"),BatchCount,BatchFailed);
+        string BatchLabel=>BatchTotals+"  ·  "+BatchStatus;
+        string BatchMenuStatus=>BatchActive && BatchFailed>0
+            ? string.Format(BatchText("未缓存 {0}","未快取 {0}","{0} uncached","未保存 {0}"),BatchFailed)+" · "+BatchStatus
+            : BatchStatus;
 
         void StartBatch(BatchStartMode shown)
         {
             if((shown!=BatchStartMode.Ready && shown!=BatchStartMode.Resume) || BatchEntry!=shown)return;
             batchRequest=new CancellationTokenSource();
-            batch=new QueueBatch(track,BatchTime,shown);
+            batch=new QueueBatch(track,BatchTime,shown,prefs.AutoSkipMissing);
+            menu?.RefreshReport();
             if(!BatchActive)FinishBatch();
             else {
                 // Regular playback may have backed off to a minute between
@@ -107,9 +148,14 @@ namespace AirLyrics
             batchRequest=null;
             request?.Cancel();
             request?.Dispose();
+            bool completed=prefs.CacheAppleWords && (BatchCount>0 || BatchFailed>0);
+            if(completed)SetBatchReport(batch.Missed.ToArray());
             if(closing)return;
             menu?.RefreshBatch();
+            menu?.RefreshReport(completed && BatchFailed>0);
             notice=BatchLabel;
+            if(completed && reportPending)notice+="  ·  "+BatchText("右键查看清单","右鍵查看清單",
+                "Right-click for list","右クリックで一覧");
             noticeUntil=DateTime.UtcNow.AddSeconds(8);
             Draw();
         }
@@ -141,7 +187,7 @@ namespace AirLyrics
                     t.SessionId==track.SessionId && t.MediaRevision==track.MediaRevision &&
                     t.SessionRevision==track.SessionRevision)saved=proof;
             }
-            catch { /* An incomplete write cannot authorize Next. */ }
+            catch { /* A failed read never counts as a verified original. */ }
             finally {if(run==batch)run.Checked(index,BatchTime,saved);}
         }
 
