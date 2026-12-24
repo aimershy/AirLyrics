@@ -64,14 +64,14 @@ namespace AirLyrics
 
             int queries=0;
             var query=new Sources.NativeLookup(true) {
-                Search=(t,ct)=>{queries++;return Task.FromResult(Catalog());},
+                Search=(t,region,ct)=>{queries++;return Task.FromResult(Catalog());},
                 Fallback=(t,r,ct)=>throw new Exception("Unexpected fallback")
             };
             var cold=New();
             Check(await cold.Probe(Song,new Sources.NativeLookup(false),null,None)==null &&
                 !File.Exists(links),"unlinked file cannot be guessed offline");
             var ambiguous=new Sources.NativeLookup(true) {
-                Search=(t,ct)=>Task.FromResult(Catalog(true))
+                Search=(t,region,ct)=>Task.FromResult(Catalog(true))
             };
             Check(await cold.Probe(Song,ambiguous,null,None)==null && !File.Exists(links),
                 "never bind a recording by the mere presence of one candidate");

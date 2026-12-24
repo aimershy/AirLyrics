@@ -301,6 +301,7 @@ namespace AirLyrics
         sealed class Response { public Item[] results { get; set; } }
         sealed class Item {
             public long trackId { get; set; }
+            public long artistId { get; set; }
             public string trackName { get; set; }
             public string artistName { get; set; }
             public string collectionName { get; set; }

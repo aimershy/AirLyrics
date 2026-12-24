@@ -36,8 +36,82 @@ namespace AirLyrics
             }});
         }
 
+        static async Task LocalizedCatalog(string root)
+        {
+            // Synthetic library: the same original and a similarly timed compilation.
+            var track=new Track { Title="紙船", Artist="Demo Artist", Album="藍色", Duration=99 };
+            string Row(long number,string title,string singer,string album,long artist=42,int ms=99720) =>
+                new JavaScriptSerializer().Serialize(new {trackId=number,trackName=title,artistName=singer,
+                    collectionName=album,artistId=artist,trackTimeMillis=ms});
+            string Json(params string[] rows)=>"{\"results\":["+string.Join(",",rows)+"]}";
+            const long original=987654321,compilation=987654322;
+            string local=Row(original,"纸船","歌者","蓝色");
+            string english=Row(original,"紙船",track.Artist,track.Album);
+            string other=Row(compilation,"紙船",track.Artist,"精选集",ms:100267);
+            string calls="";
+            Sources.NativeLookup Lookup(string us,string hk)=>new Sources.NativeLookup(true) {
+                Search=(t,region,ct)=>{
+                    calls+=region;
+                    return Task.FromResult(region=="us"?us:hk);
+                },
+                Fallback=(t,r,ct)=>throw new Exception("No provider needed")
+            };
+            Check(!Sources.CatalogIds(track,Json(local)).Any(),"don't guess artist aliases from titles alone");
+            var store=new AppleWordCache(Path.Combine(root,"localized-words"));
+            string links=Path.Combine(root,"localized-links.json");
+            Sources New()=>new Sources(Path.Combine(root,"empty"),links,words:store);
+            store.Save(Id,Lyrics.ParseApple(Data(100)));
+            var src=New();
+            var request=Lookup(Json(other,english),Json(local));
+            Check(!src.BatchSaved(track,None),"unlinked encrypted lyrics cannot advance");
+            var hit=await src.Resolve(track,null,true,false,None,request);
+            Check(calls=="us" && Sources.Complete(hit) && hit.Song.Id==Id && src.BatchSaved(track,None),
+                "mixed-language credit binds the right cached recording with one request");
+            var offline=New();
+            Check(offline.BatchSaved(track,None) &&
+                Sources.Complete(await offline.Resolve(track,null,false,false,None)),
+                "localized link survives offline restart");
+            var translated=Row(original,"Paper Boat",track.Artist,"Blue");
+            calls="";
+            var match=await Sources.FindCatalogIds(track,Lookup(Json(other,translated),Json(local)),None);
+            Check(calls=="ushk" && match.Single()==Id,"same song and artist IDs bridge localized metadata");
+            foreach(string invalid in new[] {
+                Row(compilation,"Paper Boat",track.Artist,"Blue"),
+                Row(original,"Paper Boat",track.Artist,"Blue",artist:41),
+                Row(original,"Paper Boat",track.Artist,"Blue",ms:110000)
+            }) {
+                Check(!(await Sources.FindCatalogIds(track,Lookup(Json(invalid),Json(local)),None)).Any(),
+                    "never merge different song, artist or duration evidence");
+            }
+            var duplicate=Row(compilation,track.Title,track.Artist,track.Album);
+            var ambiguous=Lookup(Json(duplicate,english),Json(local));
+            var unlinked=new Sources(Path.Combine(root,"empty"),Path.Combine(root,"ambiguous.json"),words:store);
+            Check(await unlinked.Probe(track,ambiguous,null,None)==null && !unlinked.BatchSaved(track,None),
+                "two matching releases remain ambiguous even with one saved copy");
+            calls="";
+            var chinese=Track.From(track.Title,"歌者",track.Album);chinese.Duration=99;
+            Check((await Sources.FindCatalogIds(chinese,Lookup(Json(english),Json(local)),None)).Single()==Id &&
+                calls=="hk","native Chinese credits still prefer the localized storefront");
+            calls="";
+            var retry=Lookup("{invalid",Json(english));
+            Check((await Sources.FindCatalogIds(track,retry,None)).Single()==Id && calls=="ushk",
+                "second storefront can recover a malformed response");
+            calls="";
+            var disabled=new Sources.NativeLookup(false){Search=retry.Search};
+            Check((await Sources.FindCatalogIds(track,disabled,None)).Length==0 && calls=="","no disabled search");
+            using var stop=new CancellationTokenSource();
+            retry.Search=(t,region,ct)=>{calls+=region;stop.Cancel();return Task.FromResult(Json());};
+            try {
+                await Sources.FindCatalogIds(track,retry,stop.Token);
+                throw new Exception("Expected cancellation");
+            } catch(OperationCanceledException) {}
+            Check(calls=="us","no fallback after cancellation");
+            Console.WriteLine("PASS localized Apple catalog, verified private replay, ambiguity and cancellation");
+        }
+
         static async Task Exercise(string root)
         {
+            await LocalizedCatalog(root);
             var apple=Directory.CreateDirectory(Path.Combine(root,"apple")).FullName;
             string links=Path.Combine(root,"links.json"),file=Path.Combine(apple,"syllable-lyrics[1].json");
             var store=new AppleWordCache(Path.Combine(root,"words"));
@@ -45,7 +119,7 @@ namespace AirLyrics
             var src=New();
             int queries=0;
             Sources.NativeLookup Online()=>new Sources.NativeLookup(true) {
-                Search=(t,ct)=>{queries++;return Task.FromResult(Catalog());},
+                Search=(t,region,ct)=>{queries++;return Task.FromResult(Catalog());},
                 Fallback=(t,force,ct)=>Task.FromResult(new MatchResult(null,"No fallback"))
             };
             var local=new Sources.NativeLookup(false);
@@ -162,7 +236,7 @@ namespace AirLyrics
             store.Clear();
             using var stop=new CancellationTokenSource();
             var skip=Online();
-            skip.Search=(t,ct)=>{stop.Cancel();return Task.FromResult(Catalog());};
+            skip.Search=(t,region,ct)=>{stop.Cancel();return Task.FromResult(Catalog());};
             try {
                 await New().Resolve(Song,null,true,false,stop.Token,skip);
                 throw new Exception("Skip did not cancel");

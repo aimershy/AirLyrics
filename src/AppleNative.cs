@@ -54,7 +54,7 @@ namespace AirLyrics
         {
             internal readonly string PreviousId;
             internal readonly bool Online;
-            internal Func<Track,CancellationToken,Task<string>> Search=SearchCatalog;
+            internal Func<Track,string,CancellationToken,Task<string>> Search=SearchCatalog;
             internal Func<Track,bool,CancellationToken,Task<MatchResult>> Fallback {get;set;}
             internal string[] Ids;
             internal Lyrics Retained,LastSaved;
@@ -65,9 +65,8 @@ namespace AirLyrics
             }
         }
 
-        static async Task<string> SearchCatalog(Track t,CancellationToken token)
+        static async Task<string> SearchCatalog(Track t,string region,CancellationToken token)
         {
-            string region=IsHan(t.Title) ? "hk" : "us";
             string url="https://itunes.apple.com/search?country="+region+
                 "&entity=song&limit=35&term="+Uri.EscapeDataString(t.Title+" "+t.Artist);
             using var req=new HttpRequestMessage(HttpMethod.Get,url);
@@ -77,18 +76,55 @@ namespace AirLyrics
             return Encoding.UTF8.GetString(await data.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
         }
 
-        internal static string[] CatalogIds(Track t,string json)
+        static Item[] CatalogRows(Track t,string json)
         {
-            var records=new JavaScriptSerializer {MaxJsonLength=1024*1024,RecursionLimit=12}
+            var rows=new JavaScriptSerializer {MaxJsonLength=1024*1024,RecursionLimit=12}
                 .Deserialize<Response>(json)?.results;
+            return rows?.Where(x=>x!=null && x.trackId>0 && x.trackTimeMillis>0 &&
+                t.Duration>0 && Math.Abs(x.trackTimeMillis/1000-t.Duration)<1.6).ToArray() ?? Array.Empty<Item>();
+        }
+
+        internal static string[] CatalogIds(Track t,string json) =>
+            MatchCatalog(t,CatalogRows(t,json),Array.Empty<Item>()).Ids;
+
+        static (string[] Ids,bool Exact) MatchCatalog(Track t,Item[] first,Item[] second)
+        {
             string title=Online.Key(t.Title),artist=Online.Key(t.Artist),album=Online.Key(t.Album);
-            if(records==null || title=="" || artist=="" || t.Duration<=0)return Array.Empty<string>();
-            var hits=records.Where(x=>x!=null && x.trackId>0 && x.trackTimeMillis>0 &&
-                Online.Key(x.trackName)==title && Online.Key(x.artistName)==artist &&
-                Math.Abs(x.trackTimeMillis/1000-t.Duration)<1.6).ToList();
-            var exact=hits.Where(x=>album!="" && Online.Key(x.collectionName)==album).ToList();
-            return (exact.Count>0 ? exact : hits).Select(x=>x.trackId.ToString(CultureInfo.InvariantCulture))
+            if(title=="" || artist=="")return (Array.Empty<string>(),false);
+            bool SameAlbum(Item x)=>album!="" && Online.Key(x.collectionName)==album;
+            // A localized title and credit can appear in different storefronts.
+            // Never combine them across recordings or use a name-only alias.
+            bool Matches(Item x,Item[] other) => Online.Key(x.trackName)==title &&
+                (Online.Key(x.artistName)==artist || (SameAlbum(x) && x.artistId>0 &&
+                    other.Any(y=>y.trackId==x.trackId && y.artistId==x.artistId && Online.Key(y.artistName)==artist)));
+            var hits=first.Where(x=>Matches(x,second)).Concat(second.Where(x=>Matches(x,first))).ToArray();
+            var exact=hits.Where(SameAlbum).ToArray();
+            var ids=(exact.Length>0 ? exact : hits).Select(x=>x.trackId.ToString(CultureInfo.InvariantCulture))
                 .Distinct().ToArray();
+            return (ids,exact.Length>0);
+        }
+
+        internal static async Task<string[]> FindCatalogIds(Track t,NativeLookup request,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!request.Online)return Array.Empty<string>();
+            async Task<Item[]> Read(string region) {
+                try {
+                    var json=await request.Search(t,region,token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    return CatalogRows(t,json);
+                } catch {token.ThrowIfCancellationRequested();return Array.Empty<Item>();}
+            }
+            // The player can show a Chinese title with a Latin artist credit.
+            // Match the credit's script first. Send only the same title and artist
+            // on the one optional fallback, never album, duration or local IDs.
+            bool hk=IsHan(t.Artist);
+            var first=await Read(hk?"hk":"us").ConfigureAwait(false);
+            var match=MatchCatalog(t,first,Array.Empty<Item>());
+            if(match.Exact || (Online.Key(t.Album)=="" && match.Ids.Length==1) ||
+                !(hk || IsHan(t.Title) || IsHan(t.Album)))return match.Ids;
+            var second=await Read(hk?"us":"hk").ConfigureAwait(false);
+            return MatchCatalog(t,first,second).Ids;
         }
 
         MatchResult Verified(Track t,NativeLookup request,Entry[] choices,string id,CancellationToken token)
@@ -153,9 +189,9 @@ namespace AirLyrics
                 !string.IsNullOrWhiteSpace(t.Artist) && t.Title.Length<=512 && t.Artist.Length<=512) {
                 request.Ids=Array.Empty<string>();
                 try {
-                    var json=await request.Search(t,token).ConfigureAwait(false);
+                    var ids=await FindCatalogIds(t,request,token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    request.Ids=CatalogIds(t,json);
+                    request.Ids=ids;
                 } catch {token.ThrowIfCancellationRequested();}
                 choices=Current(t,token,request.Ids.Length==1 ? request.Ids[0] : null);
             }
