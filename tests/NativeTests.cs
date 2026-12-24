@@ -139,12 +139,15 @@ namespace AirLyrics
             var late=Online();
             late.Fallback=(t,force,ct)=>Task.FromResult(foreign);
             src=New();
-            Check(await src.Resolve(Song,null,true,false,None,late)==foreign,"show network timing while waiting");
+            Check(await src.Resolve(Song,null,true,false,None,late)==foreign && !src.BatchSaved(Song,None),
+                "show network timing while waiting, never authorize batch advance");
             File.WriteAllText(file,"{not finished");
-            Check(await src.Probe(Song,late,foreign,None)==null,"ignore partially written JSON");
+            Check(await src.Probe(Song,late,foreign,None)==null && !src.BatchSaved(Song,None),
+                "ignore partially written JSON");
             File.WriteAllText(file,Data());
             var native=await src.Probe(Song,late,foreign,None);
-            Check(native?.VerifiedApple==true && queries==3,"match a late file without using the sidebar");
+            Check(native?.VerifiedApple==true && queries==3 && New().BatchSaved(Song,None),
+                "a late Apple file authorizes advance only after encrypted readback");
             await src.Probe(Song,late,foreign,None);
             Check(queries==3,"never repeat the catalog request on a timer");
             File.Delete(links);

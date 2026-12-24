@@ -215,6 +215,7 @@ namespace AirLyrics {
             w.ConfigureTest(false);
             ClockTests.Run();
             PlaybackTests.Run();
+            BatchTests.Run();
             UpgradeTests.Run();
             NativeTests.Run();
             PreloadTests.Run();
@@ -224,7 +225,7 @@ namespace AirLyrics {
             AmllWordsTests.Run();
             WordTimingTests.Run();
             SpacingTests.Run();
-            w.TestMenus();
+            try {w.TestMenus();} catch(Exception ex) {Console.WriteLine(ex.GetType().Name+" "+ex.Message);throw;}
             w.RenderPalette();
             w.RenderSample(true,false,false,"tools");
             w.RenderSample(false,false,false,"plain");

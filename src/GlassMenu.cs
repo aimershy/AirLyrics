@@ -94,7 +94,7 @@ namespace AirLyrics
 
                 var extra=Group();
                 var appleCache=Toggle("apple-cache",LyricsCache,T("缓存苹果逐字歌词"),
-                    ()=>p.CacheAppleWords,v=>{host.SetCacheAppleWords(v);RefreshAppleCache();});
+                    ()=>p.CacheAppleWords,v=>{host.SetCacheAppleWords(v);RefreshAppleCache();RefreshBatch();});
                 appleCache.ToolTip=T("仅在本机加密缓存已核实的 Apple Music 逐字歌词。\n关闭后会清除轻词保存的这份缓存。轻词不会操作 Apple Music 界面。");
                 extra.Children.Add(appleCache);
                 Rule(extra);
@@ -108,6 +108,8 @@ namespace AirLyrics
                 AutomationProperties.SetHelpText(scanButton,scanTip);
                 extra.Children.Add(scanButton);
                 RefreshAppleCache();
+                Rule(extra);
+                extra.Children.Add(BatchRow());
                 Rule(extra);
                 var autoSync=Toggle("auto-sync",Sync,T("自动校准"),()=>p.AutoSync,v=>host.SetAutoSync(v));
                 autoSync.ToolTip=T("切歌时自动对齐，播放中持续纠偏。手动校准仍生效。");

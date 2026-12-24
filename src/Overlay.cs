@@ -110,7 +110,7 @@ namespace AirLyrics
                 Draw();Poll();tick.Start();poll.Start();life.Start();
             };
             Closed+=(s,e)=>{
-                closing=true;preloadRequest?.Cancel();watcher?.Dispose();life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
+                closing=true;StopBatch();preloadRequest?.Cancel();watcher?.Dispose();life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged;
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
                 menu?.Close();icon?.Dispose();
@@ -145,6 +145,7 @@ namespace AirLyrics
         }
         async void SetCacheAppleWords(bool enabled)
         {
+            if(!enabled)StopBatch();
             prefs.CacheAppleWords=enabled;
             if(ephemeral)return;
             lookup?.Cancel();
@@ -204,6 +205,7 @@ namespace AirLyrics
             // A non-Apple result, even with word timing or manual clock settings,
             // must not stop the search for late native data.
             int delay=referenceChecks==0 ? 1 : referenceChecks<3 ? 4 : referenceChecks<5 ? 15 : 60;
+            if(BatchActive)delay=Math.Min(delay,3);
             nextCheck=Sources.Complete(result) ? DateTime.MaxValue : DateTime.UtcNow.AddSeconds(delay);
         }
         double TotalAdvance=>Math.Round(prefs.GlobalAdvance+adjustment,2);
@@ -257,17 +259,18 @@ namespace AirLyrics
 
         async void Poll()
         {
-            if(reading||closing||!IsVisible)return;
+            if(reading||closing||(!IsVisible && !BatchActive && menu?.IsVisible!=true))return;
             reading=true;
             try {
                 Track t = null;
                 try { t=await Task.Run(player.Read); } catch {}
                 if(closing)return;
                 if(t==null) {
+                    if(BatchActive)await BatchPoll(null);
                     if(++misses>=3 && track!=null) {
                         idleSince=DateTime.UtcNow;lookup?.Cancel();track=null;key="";result=null;adjustment=0;
                         clock.Reset();transition.Reset();lastReference=null;
-                        nextCheck=DateTime.MaxValue;Draw();
+                        nextCheck=DateTime.MaxValue;menu?.RefreshBatch();Draw();
                     }
                     return;
                 }
@@ -278,7 +281,11 @@ namespace AirLyrics
                 if(changed && track!=null && t.Playing && t.Position>1 && t.Position==track.Position &&
                     t.Updated==track.Updated && (DateTimeOffset.UtcNow-t.Updated).TotalSeconds<1.6)return;
                 if(!changed && track.Playing && t.Playing && t.Updated<track.Updated)return;
-                if(!changed && t.Duration<=0)t.Duration=track.Duration;
+                if(!changed && t.Duration<=0) {
+                    if(BatchActive) {await BatchPoll(null);return;}
+                    t.Duration=track.Duration;
+                }
+                if(BatchActive && !changed && Sources.CacheKey(t)!=Sources.CacheKey(track))changed=true;
                 if(clock.Sync(t))transition.Reset();
                 if(changed) {
                     // A skip can leave a just-written file from the previous recording.
@@ -289,8 +296,11 @@ namespace AirLyrics
                 if(changed) {
                     timingUntil=DateTime.MinValue;
                     LoadAdjustment(t);
-                    Fetch(false);return;
+                    Fetch(false);
                 }
+                if(BatchActive)await BatchPoll(t);
+                else menu?.RefreshBatch();
+                if(closing || changed)return;
                 if(!loading && !checking && !Sources.Complete(result)) {
                     var now=DateTime.UtcNow;
                     if(now>=nextCheck || (now>=nextEventCheck && Volatile.Read(ref cacheChanged)!=0)) {
@@ -304,6 +314,7 @@ namespace AirLyrics
         }
         async void Fetch(bool refresh)
         {
+            batch?.Invalidate();
             lookup?.Cancel();lookup?.Dispose();lookup=new CancellationTokenSource();
             var token=lookup.Token;
             var t=track;
@@ -387,6 +398,7 @@ namespace AirLyrics
         {
             if(closing || (!IsVisible && !preview))return;
             string currentStatus=track==null?T("等待播放"):(result==null?T("正在匹配"):result.Song==null?T("暂无同步歌词"):result.Label(prefs.Highlight,prefs.Locale));
+            if(BatchActive)currentStatus=BatchLabel;
             string label=AppTitle+"  |  "+currentStatus;
             if (Title!=label) {
                 Title=label;
@@ -403,6 +415,7 @@ namespace AirLyrics
             if(idle)return;
             double time=track==null?0:transition.Read(clock.Seconds,TotalAdvance);
             var frame=Frame.Pick(track,result,time,prefs.Translation,prefs.Locale);
+            if(BatchActive && prefs.Second)frame.Below=BatchLabel;
             if(DateTime.UtcNow < noticeUntil) {
                 if(prefs.Second)frame.Below=notice;
                 else frame=new Frame(notice,"");

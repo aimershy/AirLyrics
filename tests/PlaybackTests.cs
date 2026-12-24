@@ -9,8 +9,54 @@ namespace AirLyrics
             if(!ok)throw new Exception("Playback metadata: "+name);
         }
 
+        // Pure samples only. Do not initialize SMTC or send any player commands.
+        static void BatchChecks()
+        {
+            const string apple="AppleInc.AppleMusicWin_nzyj5cx40ttqa!AppleMusic";
+            Check(Playback.AppleSource(apple) && !Playback.AppleSource("AppleInc.AppleMusicWin_fake!Player") &&
+                !Playback.AppleSource("OtherPlayer!"+apple) && !Playback.AppleSource(null),
+                "only the Apple Music package can receive batch requests");
+            var time=new DateTimeOffset(2000,1,1,0,0,0,TimeSpan.Zero);
+            Track Playing(double offset=0)=>new Track {
+                Title="Test A",Artist="Artist",Album="Album",Duration=230,Position=7+offset,
+                Playing=true,CanSkip=true,CanPause=true,SessionId=20,SessionRevision=7,MediaRevision=91,
+                ReadAt=5+offset,Updated=time.AddSeconds(offset)
+            };
+            var expected=Playing();
+            var live=Playing(.42);
+            live.Position=8;
+            Check(Playback.CanSend(expected,live,true) && Playback.CanSend(expected,live,false),
+                "normal progress with coarse timestamps");
+            live.CanSkip=false;
+            Check(!Playback.CanSend(expected,live,false) && Playback.CanSend(expected,live,true),
+                "skip capability checked independently");
+            live.CanSkip=true;
+            live.CanPause=false;
+            Check(Playback.CanSend(expected,live,false) && !Playback.CanSend(expected,live,true),
+                "pause capability checked independently");
+            foreach(var change in new Action<Track>[] {
+                t=>t.SessionId++,t=>t.SessionRevision++,t=>t.MediaRevision++,
+                t=>t.Title="Test B",t=>t.Artist="Other",t=>t.Album="Edition",
+                t=>t.Playing=false,t=>t.Duration=0,t=>t.Duration+=1,t=>t.Duration+=.08,t=>t.Position=0,
+                t=>t.Position+=20,t=>t.Updated=time.AddSeconds(-1),t=>t.ReadAt+=4,
+                t=>t.Shuffle=true,t=>t.Repeat=true,t=>t.Position=double.NaN
+            }) {
+                live=Playing(.25);
+                change(live);
+                Check(!Playback.CanSend(expected,live,true) && !Playback.CanSend(expected,live,false),
+                    "session, recording, capability, progress or revision changed");
+            }
+            expected.Position=expected.Duration-.1;
+            Check(!Playback.CanSend(expected,expected,true),"near the natural track boundary");
+            expected=Playing();
+            expected.SessionId=0;
+            Check(!Playback.CanSend(expected,expected,false) && !Playback.CanSend(null,null,true),
+                "missing or unbound sample");
+        }
+
         public static void Run()
         {
+            BatchChecks();
             Track Sample(double p,double duration=240,bool playing=true)=>new Track {
                 Position=p,Duration=duration,Playing=playing,Rate=1.25,
                 Updated=new DateTimeOffset(2000,1,1,0,0,0,TimeSpan.Zero).AddSeconds(p)
@@ -39,7 +85,7 @@ namespace AirLyrics
             Check(updated.Title=="Test B" && updated.Position==.4 &&
                 !cache.NeedsRead(Sample(.8),1,60.9),"switch completed");
             Check(new PlaybackMetadata().NeedsRead(Sample(.8),1,60.9),"new session");
-            Console.WriteLine("PASS metadata cache, fresh progress, media change, timeline reset and fallback refresh");
+            Console.WriteLine("PASS metadata cache, progress, session identity and guarded batch conditions");
         }
     }
 }

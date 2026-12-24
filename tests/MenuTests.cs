@@ -50,6 +50,11 @@ namespace AirLyrics
                 var scanTitles=new[]{"扫描本机原版歌词","掃描本機原版歌詞","Scan local lyrics","端末の歌詞を検索"};
                 var scanCounts=new[]{"已缓存 28 首","已快取 28 首","28 cached","28 曲を保存済み"};
                 var scanTips=new HashSet<string>();
+                var batchTitles=new[]{"批量缓存","批次快取","Cache queue","一括保存"};
+                var batchStarts=new[]{"开始自动切歌","開始自動切歌","Start auto-advance","自動で曲を進める"};
+                var batchStops=new[]{"停止批量缓存","停止批次快取","Stop caching","一括保存を停止"};
+                var batchNotices=new HashSet<string>();
+                var batchTimeouts=new HashSet<string>();
                 var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
                 var syncTips=new HashSet<string>();
                 int k=0;
@@ -102,11 +107,56 @@ namespace AirLyrics
                         serializer.Deserialize<Preferences>(serializer.Serialize(p)).CacheAppleWords ||
                         !p.AutoSync || p.OnlineEnabled!=initialOnline || p.Highlight!=initialHighlight)
                         throw new Exception("disabling the Apple cache must persist without changing other settings");
+                    if(AutomationProperties.GetName(batchButton)!=batchTitles[k] ||
+                        batchButton.TranslatePoint(new Point(),Surface).Y<=scan.TranslatePoint(new Point(),Surface).Y ||
+                        batchButton.TranslatePoint(new Point(),Surface).Y>=sync.TranslatePoint(new Point(),Surface).Y)
+                        throw new Exception("batch placement or localization "+code);
+                    Click("apple-batch");
+                    Layout();
+                    var copy=All(sheet).OfType<TextBlock>().Select(t=>t.Text).ToArray();
+                    if(sheet.Visibility!=Visibility.Visible || batchStart.IsEnabled || batchHint.Visibility!=Visibility.Visible ||
+                        AutomationProperties.GetName(batchStart)!=batchStarts[k] || !copy.Contains(T(BatchNotice)) ||
+                        !batchNotices.Add(T(BatchNotice)) || !batchTimeouts.Add(copy.Single(t=>t.Contains("20 "))) ||
+                        !copy.Contains("1") || !copy.Contains("2") || !copy.Contains("3") || host.BatchActive || done)
+                        throw new Exception("batch instructions and disabled start "+code);
+                    Click("batch-cancel");
+                    if(host.BatchActive || sheet.Visibility!=Visibility.Collapsed || done)
+                        throw new Exception("cancelling must leave the menu open without playback");
                     Click("apple-cache");
                     if(!p.CacheAppleWords || !scan.IsEnabled || AutomationProperties.GetItemStatus(apple)!="1" ||
                         !p.AutoSync || p.OnlineEnabled!=initialOnline || p.Highlight!=initialHighlight)
                         throw new Exception("Apple cache must be independent of online search, highlight and auto-sync");
                     host.cachedSongs=28; RefreshAppleCache();
+                    // Paint sample states only. Never call the playback commands from a menu preview.
+                    Click("apple-batch");
+                    PaintBatch(false,0,"",true);
+                    Layout();
+                    if(!batchStart.IsEnabled || batchHint.Visibility!=Visibility.Collapsed || host.BatchActive)
+                        throw new Exception("batch must wait for explicit confirmation "+code);
+                    if(k==0)RenderMenu("batch");
+                    // Constrain the root as OpenAt does on a short display. An unattached
+                    // SizeToContent window otherwise remeasures it without a height limit.
+                    Surface.MaxWidth=Width;Surface.MaxHeight=370;
+                    Surface.Measure(new Size(Width,370));
+                    Surface.Arrange(new Rect(0,0,Width,370));
+                    Surface.UpdateLayout();
+                    var bottom=batchStart.TranslatePoint(new Point(batchStart.ActualWidth,batchStart.ActualHeight),Surface);
+                    if(bottom.Y>370 || bottom.X>Width || batchStart.ActualWidth<145 ||
+                        All(sheet).OfType<ScrollViewer>().Single().ScrollableHeight<=0)
+                        throw new Exception($"compact batch instructions and fixed actions {code} {bottom.X} {bottom.Y} {batchStart.ActualWidth} scroll={All(sheet).OfType<ScrollViewer>().Single().ScrollableHeight}");
+                    Surface.MaxWidth=Surface.MaxHeight=double.PositiveInfinity;
+                    Click("batch-cancel");
+                    PaintBatch(true,120,"18 s",false);
+                    Layout();
+                    if(!batchButton.IsEnabled || AutomationProperties.GetName(batchButton)!=batchStops[k] ||
+                        !batchCount.Text.Contains("120") || batchMessage.Text!="18 s" ||
+                        batchMessage.Visibility!=Visibility.Visible || sheet.Visibility!=Visibility.Collapsed)
+                        throw new Exception("batch progress and one-click stop affordance "+code);
+                    PaintBatch(false,120,"Paused",false);
+                    if(AutomationProperties.GetName(batchButton)!=batchTitles[k] || batchMessage.Text!="Paused" ||
+                        !batchCount.Text.Contains("120") || host.BatchActive || done)
+                        throw new Exception("batch result must remain visible "+code);
+                    RefreshBatch();
                     for(int i=0;i<Palette.Count;i++){
                         int before=p.Theme;
                         host.PreviewColor(i);
@@ -130,12 +180,12 @@ namespace AirLyrics
                     Click("second");if(p.Second)throw new Exception("toggle");
                     if(All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="line-gap").IsEnabled)throw new Exception("single gap");
                     Click("second"); if(!p.Second)throw new Exception("toggle");
-                    double bottom=host.Top+host.Height;
+                    double anchorBottom=host.Top+host.Height;
                     Click("line-gap-up");if(p.LineGap!=9)throw new Exception("line gap up");
                     Click("line-gap-down");if(p.LineGap!=8)throw new Exception("line gap down");
                     var gap=All(Surface).OfType<Fader>().Single(b=>(string)b.Tag=="line-gap");
                     gap.Value=48;
-                    if(p.LineGap!=48 || Math.Abs(host.Top+host.Height-bottom)>.01)throw new Exception("gap anchored");
+                    if(p.LineGap!=48 || Math.Abs(host.Top+host.Height-anchorBottom)>.01)throw new Exception("gap anchored");
                     Click("time-up");Click("trim-down");
                     if(host.TotalAdvance!=.2 || p.GlobalAdvance!=.25)throw new Exception("summed calibration");
                     host.LoadAdjustment(Track.From("Different","Artist",""));
@@ -169,7 +219,7 @@ namespace AirLyrics
                     Click("line-gap-reset");if(p.LineGap!=8)throw new Exception("line gap reset");
                     Click("font");Click("font-default");if(p.FontName!="")throw new Exception("font reset");
                     Click("spacing-reset");if(p.Spacing!=2)throw new Exception("reset");
-                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, Apple word cache and local scan, auto-sync, calibration across tracks, reset and saved preferences");
+                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, Apple word cache, local scan, batch confirmation and progress, auto-sync, calibration across tracks, reset and saved preferences");
                     k++;
                 }
                 Flush();
@@ -192,7 +242,7 @@ namespace AirLyrics
                     var bounds=new Rect(0,0,w,h);
                     dc.PushClip(new RectangleGeometry(bounds,9,9));
                     dc.DrawRectangle(tint,null,bounds);
-                    dc.DrawRectangle(new VisualBrush(Surface),null,bounds);
+                    dc.DrawRectangle(new VisualBrush(Surface){AutoLayoutContent=false},null,bounds);
                     dc.Pop();
                 }
                 var bmp=new RenderTargetBitmap(2*w,2*h,192,192,PixelFormats.Pbgra32);bmp.Render(bg);

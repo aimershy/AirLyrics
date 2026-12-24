@@ -12,7 +12,10 @@ namespace AirLyrics
     {
         public string Title = "", Artist = "", Album = "";
         public double Duration, Position, Rate = 1;
-        public bool Playing;
+        public bool Playing, CanSkip, CanPause, Shuffle, Repeat;
+        public long SessionId;
+        internal int SessionRevision,MediaRevision;
+        internal double ReadAt;
         public DateTimeOffset Updated;
         public string Key => Title + "\n" + Artist + "\n" + Album;
         public bool SameRecording(Track other) => other!=null && Key==other.Key &&
@@ -64,9 +67,16 @@ namespace AirLyrics
 
     internal sealed class Playback : IDisposable
     {
+        const string AppleFamily="AppleInc.AppleMusicWin_nzyj5cx40ttqa!";
+        const int CommandTimeoutMs=2500;
+        static long nextSessionId;
+        long sessionId;
         GlobalSystemMediaTransportControlsSessionManager manager;
         GlobalSystemMediaTransportControlsSession player;
         PlaybackMetadata metadata=new PlaybackMetadata();
+        Track lastSample;
+        volatile Track issued;
+        Task<bool> command;
         int revision,sessions,selected,reading;
         double scanAt;
         bool watching;
@@ -83,6 +93,7 @@ namespace AirLyrics
             if(player==next)return;
             if(player!=null)try {player.MediaPropertiesChanged-=MetadataChanged;}catch {}
             player=next;
+            sessionId=player==null ? 0 : Interlocked.Increment(ref nextSessionId);
             metadata=new PlaybackMetadata();
             if(player!=null)player.MediaPropertiesChanged+=MetadataChanged;
         }
@@ -91,12 +102,18 @@ namespace AirLyrics
         {
             var info=session.GetPlaybackInfo();
             var time=session.GetTimelineProperties();
+            var controls=info.Controls;
             double rate=info.PlaybackRate??1;
             return new Track {
                 Position=Math.Max(0,time.Position.TotalSeconds),
                 Duration=Math.Max(0,time.EndTime.TotalSeconds),
                 Updated=time.LastUpdatedTime,
                 Playing=info.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                CanSkip=controls?.IsNextEnabled==true,
+                CanPause=controls?.IsPauseEnabled==true,
+                Shuffle=info.IsShuffleActive??false,
+                Repeat=(info.AutoRepeatMode??Windows.Media.MediaPlaybackAutoRepeatMode.None)
+                    !=Windows.Media.MediaPlaybackAutoRepeatMode.None,
                 Rate=rate>0 && rate<=4 ? rate : 1
             };
         }
@@ -105,6 +122,7 @@ namespace AirLyrics
         {
             if(disposed || Interlocked.Exchange(ref reading,1)!=0)return null;
             try {
+                lastSample=null;
                 if(disposed)return null;
                 if(manager==null)manager=await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
                 if(disposed)return null;
@@ -136,13 +154,101 @@ namespace AirLyrics
                 // A notification during an asynchronous read invalidates the pair.
                 if(disposed || current!=Volatile.Read(ref revision) ||
                     generation!=Volatile.Read(ref sessions))return null;
-                return metadata.Apply(sample,fresh,current,Now);
+                sample.SessionId=sessionId;
+                sample.SessionRevision=generation;
+                sample.MediaRevision=current;
+                sample.ReadAt=Now;
+                lastSample=metadata.Apply(sample,fresh,current,sample.ReadAt);
+                var sent=issued;
+                if(sent!=null && (!sample.Playing || sent.SessionId!=sessionId || sent.Key!=sample.Key))
+                    issued=null;
+                return lastSample;
             }
             catch { Reset();throw; }
-            finally {
-                Interlocked.Exchange(ref reading,0);
-                if(disposed)Dispose();
+            finally {Release();}
+        }
+
+        void Release()
+        {
+            Interlocked.Exchange(ref reading,0);
+            if(disposed)Dispose();
+        }
+
+        internal static bool AppleSource(string appId) =>
+            appId!=null && appId.Length>AppleFamily.Length &&
+            appId.StartsWith(AppleFamily,StringComparison.OrdinalIgnoreCase);
+
+        // Never accept unknown duration as a wildcard for a transport command.
+        // Allow coarse progress reports while rejecting a reset, seek or stale poll.
+        internal static bool CanSend(Track expected,Track live,bool pause)
+        {
+            if(expected==null || live==null || !expected.Playing || !live.Playing ||
+                expected.SessionId<=0 || live.SessionId!=expected.SessionId ||
+                expected.SessionRevision!=live.SessionRevision || expected.MediaRevision!=live.MediaRevision ||
+                expected.Shuffle!=live.Shuffle || expected.Repeat!=live.Repeat ||
+                string.IsNullOrWhiteSpace(expected.Title) || expected.Key!=live.Key ||
+                !(expected.Duration>0 && live.Duration>0 && Sources.CacheKey(expected)==Sources.CacheKey(live)) ||
+                !(pause ? expected.CanPause && live.CanPause : expected.CanSkip && live.CanSkip))return false;
+            double elapsed=live.ReadAt-expected.ReadAt;
+            return elapsed>=0 && elapsed<=3 && live.Updated>=expected.Updated &&
+                expected.Position>=0 && live.Position>=0 && live.Position<live.Duration-.25 &&
+                live.Position>=expected.Position-.1 &&
+                live.Position<=expected.Position+elapsed*Math.Max(1,live.Rate)+2;
+        }
+
+        // Consume just the latest poll. Do not enqueue commands behind a read or a
+        // pending native call. On timeout polling can resume even if WinRT never returns.
+        internal async Task<bool> SendBatchCommand(Track expected,bool pause,CancellationToken token)
+        {
+            if(disposed || expected==null || Interlocked.CompareExchange(ref reading,1,0)!=0)return false;
+            try {
+                if(!ReferenceEquals(expected,lastSample))return false;
+                lastSample=null;
+                var session=player;
+                var source=manager;
+                if(disposed || token.IsCancellationRequested || session==null || source==null ||
+                    issued!=null || command?.IsCompleted==false || !CanSend(expected,expected,pause))return false;
+                double until=Now+CommandTimeoutMs/1000.0;
+                bool Current() => !disposed && !token.IsCancellationRequested && Now<until &&
+                    ReferenceEquals(session,player) && ReferenceEquals(source,manager) &&
+                    sessionId==expected.SessionId && selected==expected.SessionRevision &&
+                    Volatile.Read(ref sessions)==expected.SessionRevision &&
+                    Volatile.Read(ref revision)==expected.MediaRevision;
+                if(!Current())return false;
+                command=Task.Run(async ()=>{
+                    try {
+                        using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+                        budget.CancelAfter(CommandTimeoutMs);
+                        if(!Current() || !AppleSource(session.SourceAppUserModelId) ||
+                            !source.GetSessions().Any(s=>ReferenceEquals(s,session)) || !Current())return false;
+                        // Bypass the five-second display cache, including for a final pause.
+                        var meta=await session.TryGetMediaPropertiesAsync().AsTask(budget.Token).ConfigureAwait(false);
+                        if(!Current() || meta==null || string.IsNullOrWhiteSpace(meta.Title))return false;
+                        var identity=Track.From(meta.Title,meta.Artist,meta.AlbumTitle);
+                        var live=Timeline(session);
+                        live.Title=identity.Title;
+                        live.Artist=identity.Artist;
+                        live.Album=identity.Album;
+                        live.SessionId=sessionId;
+                        live.SessionRevision=Volatile.Read(ref sessions);
+                        live.MediaRevision=Volatile.Read(ref revision);
+                        live.ReadAt=Now;
+                        if(!CanSend(expected,live,pause) || budget.IsCancellationRequested || !Current())return false;
+                        // A timed-out dispatch has an unknown outcome. Block retries
+                        // until a new recording, a stopped session or a pause is observed.
+                        issued=expected;
+                        var action=pause ? session.TryPauseAsync() : session.TrySkipNextAsync();
+                        return await action.AsTask(budget.Token).ConfigureAwait(false) &&
+                            !budget.IsCancellationRequested;
+                    }
+                    catch {return false;}
+                });
+                var done=await Task.WhenAny(command,Task.Delay(CommandTimeoutMs,token)).ConfigureAwait(false);
+                return done==command && !disposed && !token.IsCancellationRequested &&
+                    await command.ConfigureAwait(false);
             }
+            catch {return false;}
+            finally {Release();}
         }
 
         void Reset()
