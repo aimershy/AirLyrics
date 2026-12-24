@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -23,6 +24,7 @@ namespace AirLyrics
             const string Glow="M10 3 C11 10 12 11 19 12 C12 13 11 14 10 21 C9 14 8 13 1 12 C8 11 9 10 10 3Z M19 2 V8 M16 5 H22";
             const string Contrast="M21 12 A9 9 0 0 1 3 12 A9 9 0 0 1 21 12 M12 3 V21 M15 4 V20 M18 6 V18";
             const string LyricsCache="M12 3 V14 M7 9 L12 14 17 9 M3 14 V18 Q3 21 6 21 H18 Q21 21 21 18 V14";
+            const string ScanLyrics="M3 8 V5 Q3 3 5 3 H8 M16 3 H19 Q21 3 21 5 V8 M21 16 V19 Q21 21 19 21 H16 M8 21 H5 Q3 21 3 19 V16 M5 12 H19";
             const string Sync="M21 4 V10 H15 M21 10 A9.3 9.3 0 0 0 4 7 M3 20 V14 H9 M3 14 A9.3 9.3 0 0 0 20 17";
             const string Time="M21 12 A9 9 0 0 1 3 12 A9 9 0 0 1 21 12 M12 6.5 V12 L16 14.5";
             const string World="M21.5 12 A9.5 9.5 0 0 1 2.5 12 A9.5 9.5 0 0 1 21.5 12 M12 2.5 C6 6 6 18 12 21.5 C18 18 18 6 12 2.5 M3 12 H21";
@@ -32,7 +34,22 @@ namespace AirLyrics
             const string Power="M12 2 V12 M6.5 5.5 A8.6 8.6 0 1 0 17.5 5.5";
             const string Check="M4 12 L9.3 17.2 L20 6.6";
             readonly List<Border> rings=new List<Border>();
+            Press scanButton;
+            TextBlock cacheStatus;
 
+            internal void RefreshAppleCache()
+            {
+                if(scanButton==null || done)return;
+                bool enabled=p.CacheAppleWords;
+                string value=!enabled ? T("缓存已关闭") : host.preloading ? T("扫描中…") :
+                    host.cachedSongs<0 ? "—" : string.Format(T("已缓存 {0} 首"),host.cachedSongs);
+                scanButton.IsEnabled=enabled && !host.preloading;
+                scanButton.Opacity=enabled ? 1 : .45;
+                cacheStatus.Foreground=enabled && host.preloading ? blue : dim;
+                if(cacheStatus.Text==value)return;
+                cacheStatus.Text=value;
+                AutomationProperties.SetItemStatus(scanButton,value);
+            }
 
             void DismissThen(Action task)
             {
@@ -77,9 +94,20 @@ namespace AirLyrics
 
                 var extra=Group();
                 var appleCache=Toggle("apple-cache",LyricsCache,T("缓存苹果逐字歌词"),
-                    ()=>p.CacheAppleWords,host.SetCacheAppleWords);
+                    ()=>p.CacheAppleWords,v=>{host.SetCacheAppleWords(v);RefreshAppleCache();});
                 appleCache.ToolTip=T("仅在本机加密缓存已核实的 Apple Music 逐字歌词。\n关闭后会清除轻词保存的这份缓存。轻词不会操作 Apple Music 界面。");
                 extra.Children.Add(appleCache);
+                Rule(extra);
+                string scanTitle=T("扫描本机原版歌词");
+                cacheStatus=Text("",12,dim);
+                var scanRow=Line(ScanLyrics,scanTitle,cacheStatus,blue);
+                scanButton=ActionButton(scanRow,scanTitle,host.PreloadAppleWords,"apple-scan");
+                string scanTip=T("只扫描 Apple Music 已下载到本机的原版逐字歌词。\n扫描不会联网下载歌词。");
+                scanButton.ToolTip=scanTip;
+                ToolTipService.SetShowOnDisabled(scanButton,true);
+                AutomationProperties.SetHelpText(scanButton,scanTip);
+                extra.Children.Add(scanButton);
+                RefreshAppleCache();
                 Rule(extra);
                 var autoSync=Toggle("auto-sync",Sync,T("自动校准"),()=>p.AutoSync,v=>host.SetAutoSync(v));
                 autoSync.ToolTip=T("切歌时自动对齐，播放中持续纠偏。手动校准仍生效。");

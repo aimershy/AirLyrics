@@ -36,6 +36,14 @@ namespace AirLyrics
             ["搜索本机字体"]=new[]{"搜尋電腦上的字型","Search installed fonts","フォントを検索"},
             ["未找到匹配的字体"]=new[]{"找不到相符的字型","No fonts found","該当するフォントがありません"},
             ["缓存苹果逐字歌词"]=new[]{"快取蘋果逐字歌詞","Cache Apple lyrics","Apple の同期歌詞を保存"},
+            ["扫描本机原版歌词"]=new[]{"掃描本機原版歌詞","Scan local lyrics","端末の歌詞を検索"},
+            ["已缓存 {0} 首"]=new[]{"已快取 {0} 首","{0} cached","{0} 曲を保存済み"},
+            ["扫描中…"]=new[]{"掃描中…","Scanning…","検索中…"},
+            ["缓存已关闭"]=new[]{"快取已關閉","Cache off","保存はオフ"},
+            ["只扫描 Apple Music 已下载到本机的原版逐字歌词。\n扫描不会联网下载歌词。"]=new[]{
+                "只掃描 Apple Music 已下載到本機的原版逐字歌詞。\n掃描不會連網下載歌詞。",
+                "Scans only original word-synced lyrics that Apple Music has\nalready saved on this PC. No lyrics are downloaded.",
+                "Apple Music が端末に保存したオリジナルの単語同期歌詞だけを\n検索します。新たに歌詞をダウンロードすることはありません。"},
             ["仅在本机加密缓存已核实的 Apple Music 逐字歌词。\n关闭后会清除轻词保存的这份缓存。轻词不会操作 Apple Music 界面。"]=new[]{
                 "僅在本機加密快取已核實的 Apple Music 逐字歌詞。\n關閉後會清除輕詞儲存的這份快取。輕詞不會操作 Apple Music 介面。",
                 "AirLyrics encrypts and caches verified word-synced Apple Music\nlyrics only on this PC. Turning this off clears that cache.\nAirLyrics never controls the Apple Music interface.",

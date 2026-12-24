@@ -1,0 +1,140 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace AirLyrics
+{
+    internal static class PreloadTests
+    {
+        const string Id="92000001";
+        static readonly Track Song=new Track { Title="Demo",Artist="Artist",Album="Album",Duration=120 };
+        static readonly CancellationToken None=CancellationToken.None;
+        static void Check(bool ok,string name) {
+            if(!ok)throw new Exception("Preload: "+name);
+        }
+
+        static string Demo(string id,bool timed=true,bool catalog=true)
+        {
+            string line=timed
+                ? "<span begin='8s' end='9s'>Test</span> <span begin='9.24s' end='11s'>timing</span>"
+                : "Line only";
+            string ttml="<tt><body dur='120s'><p begin='8s' end='11s'>"+line+"</p></body></tt>";
+            return new JavaScriptSerializer().Serialize(new { data=new[] {
+                new {id,type="syllable-lyrics",attributes=new {playParams=new {
+                    catalogId=catalog?id:null,kind="lyric"},ttmlLocalizations=ttml}}
+            }});
+        }
+
+        static string Catalog(bool ambiguous=false)
+        {
+            string item="{\"trackName\":\"Demo\",\"artistName\":\"Artist\",\"collectionName\":\"Album\","+
+                "\"trackTimeMillis\":120000,\"trackId\":";
+            return "{\"results\":["+item+Id+"}"+(ambiguous ? ","+item+"92001050}" : "")+"]}";
+        }
+
+        static async Task Exercise(string root)
+        {
+            var store=new AppleWordCache(Path.Combine(root,"private"));
+            var cache=Directory.CreateDirectory(Path.Combine(root,"apple")).FullName;
+            var links=Path.Combine(root,"links.json");
+            Sources New()=>new Sources(cache,links,words:store);
+            string Put(string name,string content) {
+                var file=Path.Combine(cache,name+".json");
+                File.WriteAllText(file,content);
+                return file;
+            }
+            var src=New();
+            Put("ignore",Demo("31000000"));
+            Put("ttmlLyrics-invalid","{pending incomplete write");
+            Put("syllable-lyrics-lines",Demo("31000001",timed:false));
+            Put("syllable-lyrics-unbound",Demo("31000002",catalog:false));
+            Put("syllable-lyrics-malformed",Demo("-100"));
+            Put("syllable-lyrics-a",Demo(Id));
+            Put("ttmlLyrics-b",Demo(Id));
+
+            var first=await src.Preload(None);
+            Console.WriteLine($"Scan files={first.Files} eligible={first.Eligible} written={first.Written} stored={first.Stored}");
+            Check(first.Files==6 && first.Eligible==1 && first.Written==1 && first.Stored==1 &&
+                !File.Exists(links),"deduplicate verified files, ignore unrelated, corrupt or line-only data");
+            Check((await src.Preload(None)).Written==0,"repeat scan is idempotent");
+            Check((await src.Preload(None,false)).Files==1,"only an unfinished file needs to be retried");
+            foreach(var file in Directory.GetFiles(cache))File.Delete(file);
+
+            int queries=0;
+            var query=new Sources.NativeLookup(true) {
+                Search=(t,ct)=>{queries++;return Task.FromResult(Catalog());},
+                Fallback=(t,r,ct)=>throw new Exception("Unexpected fallback")
+            };
+            var cold=New();
+            Check(await cold.Probe(Song,new Sources.NativeLookup(false),null,None)==null &&
+                !File.Exists(links),"unlinked file cannot be guessed offline");
+            var ambiguous=new Sources.NativeLookup(true) {
+                Search=(t,ct)=>Task.FromResult(Catalog(true))
+            };
+            Check(await cold.Probe(Song,ambiguous,null,None)==null && !File.Exists(links),
+                "never bind a recording by the mere presence of one candidate");
+            var hit=await cold.Resolve(Song,null,true,false,None,query);
+            Check(Sources.Complete(hit) && hit.Song.Id==Id && hit.Song.Lines[0].Words[1].Start==9.24 &&
+                queries==1 && File.Exists(links),"first play picks up preloaded original after source eviction");
+            var replay=await New().Resolve(Song,null,false,false,None);
+            Check(Sources.Complete(replay) && replay.Song.Id==Id,"subsequent offline replay");
+
+            src=cold;
+            var current=new Sources.NativeLookup(false);
+            src.SetWordCache(false);
+            Put("syllable-lyrics-saved",Demo(Id));
+            Check((await src.Preload(None)).Stored==0 && !store.Any(),"disabled store stays empty");
+            src.SetWordCache(true);
+            File.Delete(Path.Combine(cache,"syllable-lyrics-saved.json"));
+            Check(await src.Probe(Song,current,null,None)==null,"remember a miss while waiting");
+            string arriving=Put("syllable-lyrics-later",Demo(Id));
+            Check((await src.Preload(None,false)).Written==1,"background arrival");
+            File.Delete(arriving);
+            Check(Sources.Complete(await src.Probe(Song,current,null,None)),
+                "a late batch invalidates the in-flight miss");
+
+            for(int i=2;i<=513;i++)
+                Put("syllable-lyrics-"+i,Demo((92000000+i).ToString()));
+            var bulk=src.Preload(None);
+            src.SetWordCache(false);
+            src.SetWordCache(true);
+            await bulk;
+            Check(!store.Any(),"an obsolete scan cannot repopulate a cleared cache");
+            Put("syllable-lyrics-first",Demo(Id));
+            using var stop=new CancellationTokenSource();
+            stop.Cancel();
+            try {
+                await src.Preload(stop.Token);
+                throw new Exception("Cancelled scan ran");
+            } catch(OperationCanceledException) {}
+            var many=await src.Preload(None);
+            Check(many.Written==513 && many.Stored==513 && store.Contains(Id) &&
+                store.Contains("92000513"),"more than 512 distinct recordings survive a batch");
+            Check((await src.Preload(None,false)).Files==0,"incremental scan skips unchanged files");
+            var limited=new AppleWordCache(Path.Combine(root,"limited"),2,1024*1024);
+            var trio=Directory.CreateDirectory(Path.Combine(root,"trio")).FullName;
+            for(int i=1;i<=3;i++) {
+                var file=Path.Combine(trio,"ttmlLyrics-"+i+".json");
+                File.WriteAllText(file,Demo((70000000+i).ToString()));
+                File.SetLastWriteTimeUtc(file,DateTime.UtcNow.AddHours(-i));
+            }
+            var fill=new Sources(trio,links,words:limited);
+            Check((await fill.Preload(None)).Stored==2 && (await fill.Preload(None,false)).Written==0 &&
+                limited.Contains("70000001") && !limited.Contains("70000003"),
+                "background scans never evict newer originals");
+            Check(limited.Save("70000003",Lyrics.ParseApple(Demo("70000003"))) &&
+                limited.Contains("70000003") && limited.Count()==2,"playback can still make room");
+            Console.WriteLine("PASS 513 synthetic originals, first play, offline replay, conflicts, late writes and cancellation");
+        }
+
+        public static void Run()
+        {
+            string root=Path.Combine(Path.GetTempPath(),"airlyrics-preload-"+Guid.NewGuid().ToString("N"));
+            try {Task.Run(()=>Exercise(root)).GetAwaiter().GetResult();}
+            catch(Exception e) {Console.WriteLine(e.GetType().Name+" "+e.Message);throw;}
+            finally {if(Directory.Exists(root))Directory.Delete(root,true);}
+        }
+    }
+}

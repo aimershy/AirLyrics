@@ -20,6 +20,8 @@ namespace AirLyrics
         internal void SetWordCache(bool enabled)
         {
             lock(cacheGate) {
+                storeGeneration++;
+                storeRevision++;
                 cacheEnabled=enabled;
                 if(!enabled)wordCache?.Clear();
             }
@@ -57,6 +59,7 @@ namespace AirLyrics
             internal string[] Ids;
             internal Lyrics Retained,LastSaved;
             internal string ReadId;
+            internal int ReadRevision=-1;
             internal NativeLookup(bool online,string previousId=null) {
                 Online=online;PreviousId=previousId;
             }
@@ -68,7 +71,7 @@ namespace AirLyrics
             string url="https://itunes.apple.com/search?country="+region+
                 "&entity=song&limit=35&term="+Uri.EscapeDataString(t.Title+" "+t.Artist);
             using var req=new HttpRequestMessage(HttpMethod.Get,url);
-            req.Headers.UserAgent.ParseAdd("AirLyrics/1.8");
+            req.Headers.UserAgent.ParseAdd("AirLyrics/1.9");
             using var data=await client.SendAsync(req,token).ConfigureAwait(false);
             data.EnsureSuccessStatusCode();
             return Encoding.UTF8.GetString(await data.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
@@ -97,14 +100,15 @@ namespace AirLyrics
             lock(cacheGate) {
                 token.ThrowIfCancellationRequested();
                 if(!cacheEnabled || wordCache==null)return match;
-                if(request.ReadId!=id) {
+                if(request.ReadId!=id || request.ReadRevision!=storeRevision) {
                     request.ReadId=id;
+                    request.ReadRevision=storeRevision;
                     var saved=wordCache.Load(id);
                     request.Retained=FitsVerified(t,saved) ? saved : null;
                 }
                 if(match!=null && request.LastSaved!=native) {
                     request.LastSaved=native;
-                    if(match.WordSync)wordCache.Save(id,native);
+                    if(match.WordSync)StoreWords(native);
                 }
                 if(request.Retained!=null && (match==null ||
                     request.Retained.Lines.Count(WordQuality.HasWords)>match.TimedLines))
@@ -139,10 +143,12 @@ namespace AirLyrics
             string saved=RememberedId(t);
             var choices=Current(t,token,request.Ids?.Length==1 ? request.Ids[0] : null);
             if(saved!=null)return Verified(t,request,choices,saved,token);
-            if(choices.Length==0)return null;
+            // A preloaded file can outlive the player's copy. Only at playback,
+            // and only with online search enabled, resolve the catalog number
+            // from title + artist. No batch uploads or enumeration of private IDs.
+            if(choices.Length==0 && (request.Ids==null ? !request.Online || !HasPrivateWords()
+                    : request.Ids.Length!=1))return null;
 
-            // Also handle delayed writes. Only query catalog metadata when a
-            // plausible local file exists and a prior verified link cannot help.
             if(request.Online && request.Ids==null && !string.IsNullOrWhiteSpace(t.Title) &&
                 !string.IsNullOrWhiteSpace(t.Artist) && t.Title.Length<=512 && t.Artist.Length<=512) {
                 request.Ids=Array.Empty<string>();
@@ -154,10 +160,19 @@ namespace AirLyrics
                 choices=Current(t,token,request.Ids.Length==1 ? request.Ids[0] : null);
             }
             if(request.Ids?.Length>0) {
-                var hits=request.Ids.Where(id=>choices.Any(c=>c.Song.Id==id)).ToArray();
-                if(hits.Length==1)return Verified(t,request,choices,hits[0],token);
-                if(hits.Length==0)return null;
-                choices=choices.Where(e=>hits.Contains(e.Song.Id)).ToArray();
+                if(request.Ids.Length==1) {
+                    string id=request.Ids[0];
+                    var match=Verified(t,request,choices,id,token);
+                    token.ThrowIfCancellationRequested();
+                    if(match!=null && match.Song==request.Retained && match.Song.Id==id &&
+                        long.TryParse(id,NumberStyles.None,CultureInfo.InvariantCulture,out var number) && number>0)
+                        PersistLink(t,number);
+                    return match;
+                }
+                // Merely having one of several same-name versions on disk
+                // cannot disambiguate them. Require a second timed transcript.
+                choices=choices.Where(e=>request.Ids.Contains(e.Song.Id)).ToArray();
+                if(choices.Length==0)return null;
             }
             if(reference?.Song!=null && !reference.AppleText) {
                 var transcript=MatchTranscript(t,reference.Song.Lines.Select(l=>l.Text).ToArray(),

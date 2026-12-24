@@ -217,6 +217,7 @@ namespace AirLyrics {
             PlaybackTests.Run();
             UpgradeTests.Run();
             NativeTests.Run();
+            PreloadTests.Run();
             AppleWordCacheTests.Run();
             KrcTests.Run();
             WordQualityTests.Run();

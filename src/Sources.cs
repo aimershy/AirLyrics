@@ -173,6 +173,15 @@ namespace AirLyrics
             lock(gate) {
                 if(!index.Any(item=>item.Value.Song==match.Song && FitsVerified(t,item.Value.Song) &&
                     File.Exists(item.Key)))return;
+                PersistLink(t,id);
+            }
+        }
+
+        // Both callers have verified the Apple data, either in the live index
+        // above or via a unique catalog result and a matching decrypted file.
+        void PersistLink(Track t,long id)
+        {
+            lock(gate) {
                 string key=Preferences.Hash(CacheKey(t));
                 var links=AppleLinks();
                 if(links.TryGetValue(key,out var prior) && prior==id)return;
@@ -185,6 +194,7 @@ namespace AirLyrics
                     if(File.Exists(linksFile))File.Replace(temp,linksFile,null);
                     else File.Move(temp,linksFile);
                     appleLinks=updated;
+                    Interlocked.Increment(ref linkRevision);
                 }
                 catch { /* The verified in-memory result remains usable without disk access. */ }
                 finally { try { if(File.Exists(temp))File.Delete(temp); } catch {} }
@@ -260,7 +270,7 @@ namespace AirLyrics
                             AppleLinks().ContainsValue(id) && entry.Song.Lines.Any(WordQuality.HasWords)) {
                             lock(cacheGate)if(cacheEnabled) {
                                 token.ThrowIfCancellationRequested();
-                                wordCache.Save(entry.Song.Id,entry.Song);
+                                StoreWords(entry.Song);
                                 entry.Retained=true;
                                 retentionBudget--;
                             }

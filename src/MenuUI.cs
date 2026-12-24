@@ -142,13 +142,13 @@ namespace AirLyrics
             {
                 group.Children.Add(new Border{Height=1,Background=mute,Opacity=.52,Margin=new Thickness(indent,0,9,0)});
             }
-            DockPanel Line(string symbol,string label,UIElement right)
+            DockPanel Line(string symbol,string label,UIElement right,Brush accent=null)
             {
                 var view=new DockPanel {LastChildFill=true,Margin=new Thickness(9,0,9,0),Height=LineHeight};
-                var glyph=Symbol(symbol,dim,17);glyph.Margin=new Thickness(0,0,9,0);
+                var glyph=Symbol(symbol,accent??dim,17);glyph.Margin=new Thickness(0,0,9,0);
                 DockTo(view,glyph);
                 if(right!=null)DockTo(view,right,Dock.Right);
-                var text=Text(label);text.Margin=new Thickness(0,0,6,0);
+                var text=Text(label,13,accent);text.Margin=new Thickness(0,0,6,0);
                 view.Children.Add(text);return view;
             }
             Press Toggle(string id,string symbol,string title,Func<bool> read,Action<bool> apply)

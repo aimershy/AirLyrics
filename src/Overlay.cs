@@ -24,7 +24,10 @@ namespace AirLyrics
         CancellationTokenSource wordRequest;
         Sources.NativeLookup nativeLookup;
         System.IO.FileSystemWatcher watcher;
-        int cacheChanged;
+        int cacheChanged,preloadPending,cachedSongs=-1,displayedRevision=-1,scannedLinks=-1;
+        bool preloading;
+        DateTime scanAfter,watchAfter;
+        CancellationTokenSource preloadRequest;
         DateTime nextEventCheck;
         Task cacheChange=Task.CompletedTask;
         readonly PlayClock clock=new PlayClock();
@@ -96,15 +99,18 @@ namespace AirLyrics
             leave.Interval=TimeSpan.FromMilliseconds(420);
             leave.Tick+=(s,e)=>{leave.Stop();if(!dragging&&!IsMouseOver&&menu?.IsVisible!=true)ShowTools(false);};
             tick.Interval=TimeSpan.FromMilliseconds(33); tick.Tick+=(s,e)=>Draw();
-            poll.Interval=TimeSpan.FromMilliseconds(420); poll.Tick+=(s,e)=>{EnsureLayer();Poll();};
+            poll.Interval=TimeSpan.FromMilliseconds(420); poll.Tick+=(s,e)=>{EnsureLayer();Poll();CheckPreload();};
             Loaded+=(s,e)=>{
                 if(automatic && prefs.LockOnStart)SetLocked(true,false);
                 else EnsureLayer(true);
-                if(!ephemeral)watcher=sources.WatchApple(()=>Interlocked.Exchange(ref cacheChanged,1));
+                if(!ephemeral) {
+                    StartWatcher();
+                    if(prefs.CacheAppleWords)PreloadAppleWords();
+                }
                 Draw();Poll();tick.Start();poll.Start();life.Start();
             };
             Closed+=(s,e)=>{
-                closing=true; watcher?.Dispose();life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
+                closing=true;preloadRequest?.Cancel();watcher?.Dispose();life.Stop();tick.Stop();poll.Stop();leave.Stop();lookup?.Cancel();lookup?.Dispose();player.Dispose();
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplayChanged;
                 if(tray!=null){tray.Visible=false;tray.Dispose();}
                 menu?.Close();icon?.Dispose();
@@ -142,10 +148,17 @@ namespace AirLyrics
             prefs.CacheAppleWords=enabled;
             if(ephemeral)return;
             lookup?.Cancel();
+            preloadRequest?.Cancel();
+            preloadRequest=null;
+            cachedSongs=-1;
+            preloading=false;
+            menu?.RefreshAppleCache();
             // Serialize rapid off/on toggles so clearing always precedes re-enabling.
             var change=cacheChange=cacheChange.ContinueWith(_=>sources.SetWordCache(enabled),TaskScheduler.Default);
             await change;
-            if(!closing && cacheChange==change && track!=null)Fetch(false);
+            if(closing || cacheChange!=change)return;
+            if(enabled)PreloadAppleWords();
+            if(track!=null)Fetch(false);
         }
         void SetHighlight(bool enabled)
         {

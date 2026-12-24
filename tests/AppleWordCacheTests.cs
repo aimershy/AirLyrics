@@ -28,7 +28,7 @@ namespace AirLyrics
 
         public static void Run()
         {
-            const string id="8123456789",other="8123456790";
+            const string id="8123456789",other="8123456790",third="8123456791";
             string root=Path.Combine(Path.GetTempPath(),"airlyrics-word-test-"+Guid.NewGuid().ToString("N"));
             string folder=Path.Combine(root,"store");
             string neighbor=Path.Combine(root,"neighbor");
@@ -36,21 +36,23 @@ namespace AirLyrics
             try {
                 File.WriteAllText(neighbor,"untouched");
                 var blocked=new AppleWordCache(neighbor);
-                blocked.Save(id,Example(id));
+                Check(!blocked.Save(id,Example(id)) && !blocked.Any() && !blocked.Contains(id) &&
+                    blocked.Count()==0,"unavailable store reports a miss");
                 blocked.Clear();
                 Check(blocked.Load(id)==null && File.ReadAllText(neighbor)=="untouched","unavailable directory");
 
                 var cache=new AppleWordCache(folder);
                 cache.Clear();
-                Check(cache.Load(id)==null && !Directory.Exists(folder),"read misses leave no directory");
+                Check(cache.Load(id)==null && !cache.Any() && cache.Count()==0 && !cache.Contains(id) &&
+                    !Directory.Exists(folder),"read misses leave no directory");
                 foreach(var invalid in new[]{null,"","0","-1","01","1 ","..\\neighbor","123/5","9223372036854775808"}) {
-                    cache.Save(invalid,Example(invalid));
-                    Check(cache.Load(invalid)==null,"noncanonical ID");
+                    Check(!cache.Save(invalid,Example(invalid)) && !cache.Contains(invalid) &&
+                        cache.Load(invalid)==null,"noncanonical ID");
                 }
-                cache.Save(id,Example(other));
+                Check(!cache.Save(id,Example(other)),"wrong song ID");
                 var bad=Example(id);
                 bad.Lines[0].Words.Clear();
-                cache.Save(id,bad);
+                Check(!cache.Save(id,bad),"line-only data");
                 bad=Example(id,true);
                 bad.Lines[0].Words[0].Length=int.MaxValue;
                 cache.Save(id,bad);
@@ -59,7 +61,8 @@ namespace AirLyrics
                 cache.Save(id,bad);
                 Check(!Directory.Exists(folder),"reject ID mismatches, invalid spans and line-only data");
 
-                cache.Save(id,Example(id));
+                Check(cache.Save(id,Example(id)) && cache.Any() && cache.Count()==1 && cache.Contains(id) &&
+                    !cache.Contains(other),"initial insert and filename probe");
                 var first=Directory.GetFiles(folder).Single();
                 var bytes=File.ReadAllBytes(first);
                 Check(!Path.GetFileName(first).Contains(id) &&
@@ -70,31 +73,49 @@ namespace AirLyrics
                     song.Lines[0].Text=="Timing probe" && song.Lines[0].Translation=="计时样本" &&
                     song.Lines[0].Words[1].Index==7 && song.Lines[0].Words[1].Start==1.75,
                     "round trip with original UTF-16 boundaries and timing");
-                fresh.Save(id,song);
-                Check(File.ReadAllBytes(first).SequenceEqual(bytes),"skip duplicate encryption");
-                fresh.Save(id,Example(id,true));
-                fresh.Save(id,Example(id));
-                Check(cache.Load(id)?.Lines.Count==2,"keep richer timings");
+                Check(!fresh.Save(id,song) && File.ReadAllBytes(first).SequenceEqual(bytes),
+                    "skip duplicate encryption");
+                Check(fresh.Save(id,Example(id,true)) && !fresh.Save(id,Example(id)) && fresh.Count()==1 &&
+                    cache.Load(id)?.Lines.Count==2,"upgrades count once and keep richer timings");
 
-                cache.Save(other,Example(other));
+                Check(cache.Save(other,Example(other)) && cache.Count()==2,"add a second song");
                 var second=Directory.GetFiles(folder).Single(p=>p!=first);
                 var damaged=File.ReadAllBytes(second);
                 File.WriteAllBytes(second,bytes);
-                Check(cache.Load(other)==null,"reject a ciphertext copied from another recording");
+                Check(cache.Contains(other) && cache.Load(other)==null,"filename hit still requires ID validation");
                 damaged[damaged.Length-1]^=1;
                 File.WriteAllBytes(second,damaged);
                 Check(cache.Load(other)==null,"damaged ciphertext");
                 File.WriteAllBytes(second,new byte[1024*1024+1]);
-                Check(cache.Load(other)==null,"oversized file");
-                cache.Save(other,Example(other));
-                Check(cache.Load(other)!=null,"replace corrupt entry with verified timing");
+                Check(!cache.Contains(other) && cache.Load(other)==null,"oversized file");
+                Check(cache.Save(other,Example(other)) && cache.Load(other)!=null && cache.Count()==2,
+                    "replace corrupt entry with verified timing");
 
                 var unrelated=Path.Combine(folder,"apple-words-v1-other.bin");
                 File.WriteAllText(unrelated,"preserve");
-                cache.Clear();
+                File.SetLastWriteTimeUtc(first,DateTime.UtcNow.AddDays(-2));
+                File.SetLastWriteTimeUtc(second,DateTime.UtcNow.AddDays(-1));
+                var limited=new AppleWordCache(folder,2,1024*1024);
+                Check(limited.Count()==2 && limited.Save(third,Example(third)) && limited.Count()==2 &&
+                    !limited.Contains(id) && limited.Contains(other) && limited.Contains(third),"evict oldest on startup");
+                Check(limited.Save(id,Example(id)) && limited.Count()==2 && !limited.Contains(other) &&
+                    limited.Contains(id) && limited.Contains(third),"keep incremental count at capacity");
+                Check(limited.Save(id,Example(id,true)) && limited.Count()==2 && limited.Contains(third),
+                    "upgrading at capacity must not evict another entry");
+                limited.Clear();
+                Check(!limited.Any() && limited.Count()==0 && !limited.Contains(id),"clear invalidates index");
+                var small=new AppleWordCache(folder,4,bytes.Length+32);
+                Check(small.Save(id,Example(id)) && small.Save(other,Example(other)) && small.Count()==1 &&
+                    small.Contains(other) && !small.Contains(id),"bound encrypted bytes separately from song count");
+                Check(!new AppleWordCache(folder,4,16).Save(id,Example(id)) && small.Contains(other),
+                    "oversized candidate leaves old entries intact");
+                small.Clear();
+                File.WriteAllBytes(first+"."+Guid.NewGuid().ToString("N")+".tmp",bytes);
+                Check(!small.Any() && small.Count()==0,"ignore unrelated files and interrupted writes");
+                small.Clear();
                 Check(Directory.GetFiles(folder).Single()==unrelated && File.ReadAllText(unrelated)=="preserve" &&
                     File.ReadAllText(neighbor)=="untouched","clear only owned files");
-                Console.WriteLine("PASS encrypted Apple word cache, validation, upgrades and scoped cleanup");
+                Console.WriteLine("PASS encrypted Apple word cache, validation, upgrades, quotas and scoped cleanup");
             }
             finally {
                 if(Directory.Exists(folder)) {

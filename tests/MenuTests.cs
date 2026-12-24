@@ -47,6 +47,9 @@ namespace AirLyrics
                 var appleTitles=new[]{"缓存苹果逐字歌词","快取蘋果逐字歌詞",
                     "Cache Apple lyrics","Apple の同期歌詞を保存"};
                 var appleTips=new HashSet<string>();
+                var scanTitles=new[]{"扫描本机原版歌词","掃描本機原版歌詞","Scan local lyrics","端末の歌詞を検索"};
+                var scanCounts=new[]{"已缓存 28 首","已快取 28 首","28 cached","28 曲を保存済み"};
+                var scanTips=new HashSet<string>();
                 var syncTitles=new[]{"自动校准","自動校準","Auto-sync","自動同期"};
                 var syncTips=new HashSet<string>();
                 int k=0;
@@ -68,17 +71,42 @@ namespace AirLyrics
                         !(apple.ToolTip is string hint) || !hint.Contains("Apple Music") || !appleTips.Add(hint) ||
                         apple.TranslatePoint(new Point(),Surface).Y>=sync.TranslatePoint(new Point(),Surface).Y)
                         throw new Exception("Apple cache localization, placement or initial state "+code);
+                    var scan=All(Surface).OfType<Press>().Single(b=>(string)b.Tag=="apple-scan");
+                    var scanLabel=All(scan).OfType<TextBlock>().Single(b=>b.Text==scanTitles[k]);
+                    if(!scan.IsEnabled || AutomationProperties.GetName(scan)!=scanTitles[k] ||
+                        !(scan.ToolTip is string scanHint) || !scanHint.Contains("Apple Music") || !scanTips.Add(scanHint) ||
+                        AutomationProperties.GetHelpText(scan)!=scanHint ||
+                        scan.TranslatePoint(new Point(),Surface).Y<=apple.TranslatePoint(new Point(),Surface).Y ||
+                        scan.TranslatePoint(new Point(),Surface).Y>=sync.TranslatePoint(new Point(),Surface).Y)
+                        throw new Exception("local scan placement or localization "+code);
+                    host.cachedSongs=-1; RefreshAppleCache();
+                    if(cacheStatus.Text!="—")throw new Exception("unknown cache size");
+                    host.cachedSongs=28; RefreshAppleCache(); Layout();
+                    if(cacheStatus.Text!=scanCounts[k] || AutomationProperties.GetItemStatus(scan)!=scanCounts[k] ||
+                        scanLabel.TranslatePoint(new Point(scanLabel.ActualWidth,0),scan).X>
+                            cacheStatus.TranslatePoint(new Point(),scan).X)
+                        throw new Exception("local scan count or layout "+code);
+                    Click("apple-scan");
+                    if(host.preloading || !scan.IsEnabled || done || host.cachedSongs!=28)
+                        throw new Exception("isolated scan must leave the menu open without touching the real cache");
+                    host.preloading=true; RefreshAppleCache();
+                    if(scan.IsEnabled || cacheStatus.Text!=T("扫描中…"))throw new Exception("scan in progress");
+                    host.preloading=false; host.cachedSongs=0; RefreshAppleCache();
+                    if(!scan.IsEnabled || cacheStatus.Text!=string.Format(T("已缓存 {0} 首"),0))
+                        throw new Exception("scan complete with empty cache");
                     bool initialOnline=p.OnlineEnabled,initialHighlight=p.Highlight;
                     Flush();
                     Click("apple-cache");
-                    if(p.CacheAppleWords || !dirty || AutomationProperties.GetItemStatus(apple)!="0" ||
+                    if(p.CacheAppleWords || scan.IsEnabled || cacheStatus.Text!=T("缓存已关闭") ||
+                        !dirty || AutomationProperties.GetItemStatus(apple)!="0" ||
                         serializer.Deserialize<Preferences>(serializer.Serialize(p)).CacheAppleWords ||
                         !p.AutoSync || p.OnlineEnabled!=initialOnline || p.Highlight!=initialHighlight)
                         throw new Exception("disabling the Apple cache must persist without changing other settings");
                     Click("apple-cache");
-                    if(!p.CacheAppleWords || AutomationProperties.GetItemStatus(apple)!="1" ||
+                    if(!p.CacheAppleWords || !scan.IsEnabled || AutomationProperties.GetItemStatus(apple)!="1" ||
                         !p.AutoSync || p.OnlineEnabled!=initialOnline || p.Highlight!=initialHighlight)
                         throw new Exception("Apple cache must be independent of online search, highlight and auto-sync");
+                    host.cachedSongs=28; RefreshAppleCache();
                     for(int i=0;i<Palette.Count;i++){
                         int before=p.Theme;
                         host.PreviewColor(i);
@@ -141,7 +169,7 @@ namespace AirLyrics
                     Click("line-gap-reset");if(p.LineGap!=8)throw new Exception("line gap reset");
                     Click("font");Click("font-default");if(p.FontName!="")throw new Exception("font reset");
                     Click("spacing-reset");if(p.Spacing!=2)throw new Exception("reset");
-                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, Apple word cache, auto-sync, calibration across tracks, reset and saved preferences");
+                    Console.WriteLine("PASS "+code+" menu, 10 colors, font search, line gap, Apple word cache and local scan, auto-sync, calibration across tracks, reset and saved preferences");
                     k++;
                 }
                 Flush();
@@ -178,6 +206,7 @@ namespace AirLyrics
             result=new MatchResult(Lyrics.ParseLrc("[00:01.00]<00:01.00>晴<00:01.50>天<00:02.00>"),"Apple Music");
             LoadAdjustment(track);
             prefs.Theme=4;prefs.OnlineEnabled=true;prefs.Size=32;
+            cachedSongs=28;
         }
         internal void TestMenus()
         {

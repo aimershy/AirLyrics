@@ -2,7 +2,7 @@
 
 Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标移入时显示工具栏。切歌时自动查找 Apple Music 原版逐字歌词，无需展开侧栏，支持逐字高亮、双行翻译、自选字体、间距调节、点击穿透和自动校准。
 
-**[下载 Windows x64 便携版 1.8.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.8.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
+**[下载 Windows x64 便携版 1.9.0](https://github.com/aimershy/AirLyrics/raw/refs/heads/main/downloads/AirLyrics-1.9.0-win-x64.zip)**　·　[使用说明](使用说明.md)　·　[查看源码](src)
 
 ![轻词的双行模式和悬浮工具栏](docs/lyrics.png)
 
@@ -44,7 +44,16 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 **原版覆盖范围**　[Windows 媒体会话](https://learn.microsoft.com/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmediaproperties)没有提供歌词字段。[Apple 的歌曲信息](https://developer.apple.com/documentation/musickit/song/haslyrics)可以标明是否有歌词。若苹果没有在本机提供原版同步数据，轻词也没有保存过，就无法保证取得该曲的原版逐字时间。可启用「联网补充歌词」，也可手动导入自己的文件。
 
-**缓存苹果逐字歌词**　默认开启。轻词只在本机为已核实的 Apple 曲目保存原版逐字数据，使用 Windows 当前用户加密，存放在 `%LOCALAPPDATA%\AirLyrics\AppleWords`，最多 512 首、合计 64 MiB。关闭开关时清除轻词的逐字缓存，不影响 Apple Music 的文件或手动导入的歌词。曲目标识的哈希值和 Apple 数字编号单独保存在 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，便于复播核对。该文件不含歌词正文。
+## 首播前缓存原版逐字歌词
+
+1.9.0 的「缓存苹果逐字歌词」默认开启。轻词启动后会在后台扫描 Apple Music 已经写到本机的原版歌词文件，新文件出现时自动补扫。即使轻词从未跟随播放过这首歌，只要文件有可核实的 Apple 曲目编号和逐字时间，就可以提前保存。
+
+- 右键选择「扫描本机原版歌词」可立即复查。右侧数字是轻词保留的原版逐字缓存数量。菜单截图使用示例数据。
+- 扫描不会切歌、打开面板或向网络发送资料库。只有逐行时间的文件和其他平台的补词不计入缓存。苹果临时文件被清理后，轻词仍可使用已保存的副本。
+- 曲目已经关联时可离线读取。第一次遇到未关联的曲目，轻词可在开启「联网补充歌词」时按歌名和歌手查询 Apple 曲目编号，在本机核对专辑、时长与版本。同名版本有歧义时会等待更多证据。
+- [Apple 资料库接口](https://developer.apple.com/documentation/applemusicapi/get-all-library-songs)提供歌曲信息和有无歌词的标记，未提供逐字歌词正文。仅将歌曲加入资料库不保证歌词文件已写入本机，扫描也无法为本机没有原版文件的歌曲批量下载歌词。
+
+缓存按当前 Windows 用户加密，位于 `%LOCALAPPDATA%\AirLyrics\AppleWords`，最多 4096 首、合计 256 MiB。达到上限后，后台扫描不挤占已有条目，实际播放时可优先替换较早保存的文件。关闭开关会清除轻词的逐字缓存，不影响 Apple Music 的文件或手动导入的歌词。曲目标识的哈希值和 Apple 数字编号单独保存在 `%LOCALAPPDATA%\AirLyrics\apple-ids.json`，便于复播核对。该文件不含歌词正文。
 
 ## 自动补充逐字时间
 
@@ -94,10 +103,10 @@ Windows 版 Apple Music 桌面歌词。歌词浮在其他窗口上方，鼠标�
 
 ## 下载校验
 
-`AirLyrics-1.8.0-win-x64.zip` 的 SHA-256 为
+`AirLyrics-1.9.0-win-x64.zip` 的 SHA-256 为
 
 ```text
-560d371845a89b21f8aeaa1ba248b713cb34ba63066ac4655eda1cc56db1092b
+5cd5454c36c4c5fca1394853d4c2103e08b0d61b664eae69854113dedb55dce6
 ```
 
 AirLyrics 是独立项目，与 Apple 无隶属关系。

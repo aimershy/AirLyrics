@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -13,12 +14,25 @@ namespace AirLyrics
     // Never persist merged, calibrated or estimated timings here.
     internal sealed class AppleWordCache
     {
-        const int MaxFile=1024*1024, MaxSongs=512, MaxTotal=64*1024*1024;
+        const int MaxFile=1024*1024, MaxSongs=4096, MaxTotal=256*1024*1024;
         const string Prefix="apple-words-v1-";
         static readonly Regex Owned=new Regex(@"\A"+Prefix+@"[0-9A-F]{32}\.bin(?:\.[0-9a-f]{32}\.tmp)?\z");
         readonly string folder;
+        readonly int maxSongs,maxBytes;
+        // Sources serializes access. Build the oldest-first index once per directory
+        // generation so a full store still takes O(log n) work per insertion.
+        SortedSet<(DateTime Written,string Path,long Size)> entries;
+        DateTime changed;
+        long total;
 
-        internal AppleWordCache(string folder) { this.folder=folder; }
+        internal AppleWordCache(string folder) : this(folder,MaxSongs,MaxTotal) {}
+
+        internal AppleWordCache(string folder,int maxSongs,int maxBytes)
+        {
+            this.folder=folder;
+            this.maxSongs=Math.Max(1,Math.Min(maxSongs,MaxSongs));
+            this.maxBytes=Math.Max(1,Math.Min(maxBytes,MaxTotal));
+        }
 
         static bool ValidId(string id) => id!=null && id.Length<=19 &&
             long.TryParse(id,NumberStyles.None,CultureInfo.InvariantCulture,out long number) &&
@@ -79,6 +93,62 @@ namespace AirLyrics
         static bool Regular(string path) =>
             (File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))==0;
 
+        static IEnumerable<FileInfo> Files(DirectoryInfo dir,bool includeTemps=false) =>
+            dir.EnumerateFiles(Prefix+"*").Where(f=>(includeTemps || f.Extension==".bin") &&
+                Owned.IsMatch(f.Name) && !f.Attributes.HasFlag(FileAttributes.ReparsePoint));
+
+        static (DateTime Written,string Path,long Size) Item(FileInfo file) =>
+            (file.LastWriteTimeUtc,file.FullName,file.Length);
+
+        void Index(DirectoryInfo dir,FileInfo prior=null)
+        {
+            dir.Refresh();
+            var stamp=dir.LastWriteTimeUtc;
+            if(entries!=null && stamp==changed && (prior==null || entries.Contains(Item(prior))))return;
+            var next=new SortedSet<(DateTime Written,string Path,long Size)>();
+            long sum=0;
+            foreach(var file in Files(dir)) {
+                if(next.Add(Item(file)))sum+=file.Length;
+            }
+            entries=next;
+            total=sum;
+            changed=stamp;
+        }
+
+        internal int Count()
+        {
+            try {
+                var dir=Folder(false);
+                if(dir==null)return 0;
+                Index(dir);
+                return entries.Count;
+            }
+            catch {entries=null;return 0;}
+        }
+
+        internal bool Any()
+        {
+            try {
+                var dir=Folder(false);
+                return dir!=null && Files(dir).Any();
+            }
+            catch {return false;}
+        }
+
+        // A cheap prefetch hint only. Load still checks DPAPI integrity, ID and timings.
+        internal bool Contains(string id)
+        {
+            try {
+                if(!ValidId(id))return false;
+                var dir=Folder(false);
+                if(dir==null)return false;
+                var file=new FileInfo(PathFor(dir,id));
+                return file.Exists && !file.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                    file.Length>0 && file.Length<=MaxFile;
+            }
+            catch {return false;}
+        }
+
         static Lyrics Read(string path,string id)
         {
             using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
@@ -108,23 +178,49 @@ namespace AirLyrics
             catch {return null;}
         }
 
-        internal void Save(string id,Lyrics song)
+        // Exclude the entry being replaced. Recheck each eviction candidate against
+        // its current metadata before deleting it, and abort if it was swapped out.
+        void MakeRoom(FileInfo prior,int size)
+        {
+            if(prior!=null) {
+                if(!entries.Remove(Item(prior)))throw new IOException();
+                total-=prior.Length;
+            }
+            while(entries.Count>=maxSongs || total>maxBytes-size) {
+                var oldest=entries.Min;
+                var file=new FileInfo(oldest.Path);
+                if(!Regular(oldest.Path) || Item(file)!=oldest)throw new IOException();
+                file.Delete();
+                entries.Remove(oldest);
+                total-=oldest.Size;
+            }
+        }
+
+        internal bool Save(string id,Lyrics song,bool preloading=false)
         {
             try {
-                if(!ValidId(id) || !Valid(id,song))return;
+                if(!ValidId(id) || !Valid(id,song))return false;
                 var dir=Folder(true);
-                if(dir==null)return;
+                if(dir==null)return false;
                 string path=PathFor(dir,id);
-                bool exists=File.Exists(path);
-                if(exists) {
-                    if(!Regular(path))return;
+                var old=new FileInfo(path);
+                if(old.Exists) {
+                    if(!Regular(path) || old.Attributes.HasFlag(FileAttributes.ReadOnly))return false;
                     var prior=Read(path,id);
-                    if(prior!=null && Quality(prior).CompareTo(Quality(song))>=0)return;
+                    if(prior!=null && Quality(prior).CompareTo(Quality(song))>=0)return false;
+                } else {
+                    if(Directory.Exists(path))return false;
+                    old=null;
                 }
                 var plain=Encoding.UTF8.GetBytes(Serializer().Serialize(song));
-                if(plain.Length>MaxFile)return;
+                if(plain.Length>MaxFile)return false;
                 var bytes=ProtectedData.Protect(plain,Entropy(id),DataProtectionScope.CurrentUser);
-                if(bytes.Length>MaxFile)return;
+                if(bytes.Length>MaxFile || bytes.Length>maxBytes)return false;
+                Index(dir,old);
+                // Backfill scans run newest first. Only an active playback
+                // match may evict another recording to make room.
+                if(preloading && ((old==null && entries.Count>=maxSongs) ||
+                    total-(old?.Length??0)>maxBytes-bytes.Length))return false;
                 string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
                 bool written=false;
                 try {
@@ -132,41 +228,35 @@ namespace AirLyrics
                         written=true;
                         stream.Write(bytes,0,bytes.Length);
                     }
-                    if(exists) {
-                        if(!Regular(path))return;
+                    if(old!=null && (!Regular(path) || Item(new FileInfo(path))!=Item(old)))
+                        throw new IOException();
+                    MakeRoom(old,bytes.Length);
+                    if(old!=null) {
                         File.Replace(temp,path,null);
                     } else File.Move(temp,path);
                     written=false;
                 }
                 finally {if(written && Regular(temp))File.Delete(temp);}
-                Trim(path);
+                entries.Add(Item(new FileInfo(path)));
+                total+=bytes.Length;
+                dir.Refresh();
+                changed=dir.LastWriteTimeUtc;
+                return true;
             }
-            catch { /* Disk or DPAPI failure must not affect live lyrics. */ }
+            catch {entries=null;return false;}
         }
 
         // Only our own flat namespace is eligible, including interrupted encrypted writes.
-        void Trim(string keep)
-        {
-            var dir=Folder(false);
-            if(dir==null)return;
-            long total=0;
-            int count=0;
-            var files=dir.EnumerateFiles(Prefix+"*").Where(f=>Owned.IsMatch(f.Name) &&
-                !f.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                .OrderByDescending(f=>f.FullName==keep).ThenByDescending(f=>f.LastWriteTimeUtc);
-            foreach(var file in files) {
-                if(keep!=null && file.Extension==".bin" && count<MaxSongs && file.Length<=MaxTotal-total) {
-                    total+=file.Length;
-                    count++;
-                    continue;
-                }
-                try {if(Regular(file.FullName))file.Delete();}catch {}
-            }
-        }
-
         internal void Clear()
         {
-            try {Trim(null);}catch {}
+            entries=null;
+            try {
+                var dir=Folder(false);
+                if(dir==null)return;
+                foreach(var file in Files(dir,true).ToArray()) {
+                    try {if(Regular(file.FullName))file.Delete();}catch {}
+                }
+            } catch {}
         }
     }
 }

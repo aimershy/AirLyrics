@@ -38,8 +38,13 @@ namespace AirLyrics
         static object Field(object obj, string key) =>
             obj is IDictionary<string, object> dict && dict.TryGetValue(key, out object val) ? val : null;
 
-        public static Lyrics ParseApple(string json)
+        public static Lyrics ParseApple(string json) => ParseApple(json,out _);
+
+        // Some responses carry only a lyric resource ID. Keep that distinction
+        // available to bulk indexing, which has no playing track for comparison.
+        internal static Lyrics ParseApple(string json,out string catalogId)
         {
+            catalogId=null;
             if (string.IsNullOrWhiteSpace(json) || json.Length > MaxChars) return null;
             try
             {
@@ -51,6 +56,7 @@ namespace AirLyrics
                 var song = AppleTtml(Field(attr, "ttml") as string, Field(attr, "ttmlLocalizations") as string);
                 if (song == null) return null;
                 var play = Field(attr, "playParams");
+                catalogId=Convert.ToString(Field(play,"catalogId"),Inv)?.Trim();
                 foreach (var candidate in new[] { Field(play, "catalogId"), Field(first, "id"),
                          Field(play, "id"), Field(attr, "lyricsId"), Field(root, "lyricsId") })
                 {
